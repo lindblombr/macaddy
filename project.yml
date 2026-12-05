@@ -1,6 +1,6 @@
-name: MacGateway
+name: Macaddy
 options:
-  bundleIdPrefix: com.mac-gateway
+  bundleIdPrefix: com.macaddy
   deploymentTarget:
     macOS: "15.0"
   createIntermediateGroups: true
@@ -13,7 +13,7 @@ packages:
   MacGatewayCore:
     path: Packages/MacGatewayCore
 targets:
-  MacGateway:
+  Macaddy:
     type: application
     platform: macOS
     sources:
@@ -28,16 +28,17 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: mac-gateway
-        CFBundleName: mac-gateway
+        CFBundleDisplayName: Macaddy
+        CFBundleName: Macaddy
+        CFBundleIconFile: AppIcon
         LSMinimumSystemVersion: "15.0"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.mac-gateway.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.macaddy.app
 schemes:
-  MacGateway:
+  Macaddy:
     build:
       targets:
-        MacGateway: all
+        Macaddy: all
     run:
       config: Debug

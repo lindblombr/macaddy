@@ -8,7 +8,7 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("mac-gateway").font(.largeTitle.bold())
+                Text("Macaddy").font(.largeTitle.bold())
 
                 statusCard
                 enablementCard

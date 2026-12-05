@@ -4,7 +4,7 @@ generate:
 	xcodegen generate
 
 build:
-	xcodebuild -project MacGateway.xcodeproj -scheme MacGateway \
+	xcodebuild -project Macaddy.xcodeproj -scheme Macaddy \
 		-configuration Debug build CODE_SIGN_IDENTITY="-" \
 		-derivedDataPath .build
 
@@ -17,4 +17,4 @@ verify:
 check: runtime build verify
 
 clean:
-	rm -rf .build dist MacGateway.xcodeproj
+	rm -rf .build dist Macaddy.xcodeproj

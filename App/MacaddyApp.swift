@@ -31,7 +31,7 @@ private func gatewaySignalHandler(_ sig: Int32) {
 }
 
 @main
-struct MacGatewayApp: App {
+struct MacaddyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
