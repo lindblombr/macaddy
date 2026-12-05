@@ -8,7 +8,11 @@ set -euo pipefail
 
 CADDY_VERSION="v2.11.9"
 SECURITY_VERSION="v1.8.1"
-CLOUDFLARE_VERSION="v0.2.4"
+# cloudflare: pinned to the commit that adds cfut_/cfat_ token support
+# (newCloudflareTokenRegexp). v0.2.4 (last tag) only matches legacy 35-50
+# char tokens and rejects modern user/account API tokens. Tracked upstream;
+# revert to a tag once one ships with the fix. See SPEC §12.9.
+CLOUDFLARE_VERSION="a8737d095ad5a48ca031cea6ab704057dbc2d250"
 DESEC_VERSION="v1.1.0"
 ROUTE53_VERSION="v1.6.3"
 

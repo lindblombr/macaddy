@@ -19,7 +19,12 @@ public struct ConfigEngine: Sendable {
     ///   [deny 403] → [rewrite] → [headers] → [encode?] → reverse_proxy
     /// IP deny becomes an earlier sibling route so it wins; IP allow is
     /// folded into the route matchers.
-    public func render(_ config: GatewayConfig, adminPort: Int) throws -> Data {
+    ///
+    /// storageRoot: when set, emits the file_system storage module so ACME
+    /// certs persist where the app wants them (SPEC §3 certsDir; probe-
+    /// verified shape {"module": "file_system", "root": …}). Nil = Caddy
+    /// default storage.
+    public func render(_ config: GatewayConfig, adminPort: Int, storageRoot: URL? = nil) throws -> Data {
         var servers: [String: Any] = [:]
         var automationPolicies: [[String: Any]] = []
         var loadedCertificates: [[String: Any]] = []
@@ -88,13 +93,13 @@ public struct ConfigEngine: Sendable {
             }
 
             var server: [String: Any] = ["listen": [":\(listener.port)"], "routes": routes]
-            if tlsMode == .automaticHTTPS {
-                // Explicit port + automation policy: probed VALID both with
-                // and without automatic_https.disable. We disable it because
-                // our listeners may be on non-443 ports and we don't want
-                // Caddy auto-creating an :80 redirect server we didn't ask for.
-                server["automatic_https"] = ["disable": true]
-            }
+            // M3 FIX (found by live DNS-01 E2E 2026-12-05): automatic_https
+            // must stay ENABLED for .automaticHTTPS listeners — disabling it
+            // suppresses the entire ACME lifecycle ("automatic HTTPS is
+            // completely disabled" in Caddy logs, no challenge ever runs).
+            // Explicit non-443 ports validate fine with it enabled (probed).
+            // Caddy will also manage an HTTP→HTTPS redirect for the subjects;
+            // that is the standard, desired behavior for a public gateway.
             if !tlsConnectionPolicies.isEmpty {
                 server["tls_connection_policies"] = tlsConnectionPolicies + [[:]]
             }
@@ -147,14 +152,16 @@ public struct ConfigEngine: Sendable {
             }
         }
 
-        let json: [String: Any] = [
+        var json: [String: Any] = [
             "admin": ["listen": "127.0.0.1:\(adminPort)"],
             "logging": ["logs": ["default": ["level": "INFO"]]],
             "apps": apps,
         ]
-        // NOTE: no "storage" key in M1. Caddy's default storage is fine;
-        // an explicit raw storage module is rejected without a 'module' key
-        // (caught by tests 2026-12-05). ACME cert storage lands in M3.
+        // M3: ACME cert storage. file_system module with an explicit root
+        // (probe-verified shape 2026-12-05). Nil storageRoot → Caddy default.
+        if let storageRoot {
+            json["storage"] = ["module": "file_system", "root": storageRoot.path]
+        }
 
         return try Self.serialized(json)
     }

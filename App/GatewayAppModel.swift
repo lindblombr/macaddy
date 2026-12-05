@@ -103,7 +103,7 @@ final class GatewayAppModel {
             }
         }
         runtime = rt
-        let json = try engine.render(config, adminPort: adminPort)
+        let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir)
         try await rt.start(configJSON: json)
         // Seed the rollback baseline: what we just started is what the next
         // bad edit should revert to (CF-4).
@@ -161,7 +161,7 @@ final class GatewayAppModel {
         persistModel()
         if let rt = runtime, await rt.isRunning {
             do {
-                let json = try engine.render(config, adminPort: adminPort)
+                let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir)
                 try await rt.reload(configJSON: json)
             } catch {
                 problems.append("Rollback reload failed: \(error.localizedDescription)")
@@ -187,7 +187,7 @@ final class GatewayAppModel {
     func restartRuntime() async {
         guard let rt = runtime else { return }
         do {
-            let json = try engine.render(config, adminPort: adminPort)
+            let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir)
             try await rt.restart(configJSON: json)
             do { try store.snapshotConfig(json, summary: "restarted") } catch {
                 problems.append("History snapshot failed: \(error.localizedDescription)")
@@ -248,7 +248,7 @@ final class GatewayAppModel {
             return
         }
         do {
-            let json = try engine.render(config, adminPort: adminPort)
+            let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir)
             let outcome = try await engine.validate(json)
             guard outcome.valid else {
                 problems.append(contentsOf: outcome.errors)

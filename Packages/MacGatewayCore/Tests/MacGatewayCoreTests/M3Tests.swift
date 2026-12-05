@@ -32,9 +32,11 @@ struct M3RenderTests {
         #expect(issuer["module"] as? String == "acme")
         #expect(issuer["email"] as? String == "admin@example.com")
         #expect(issuer["challenges"] == nil) // http-01 default → no challenges block
-        // Server must disable automatic_https (explicit-port listener).
+        // Server must NOT disable automatic HTTPS — the live DNS-01 E2E
+        // (2026-12-05) proved disabling it suppresses the whole ACME
+        // lifecycle. Explicit ports are fine with it enabled.
         let srv = (((obj["apps"] as! [String: Any])["http"] as! [String: Any])["servers"] as! [String: Any])["srv0"] as! [String: Any]
-        #expect((srv["automatic_https"] as? [String: Any])?["disable"] as? Bool == true)
+        #expect(srv["automatic_https"] == nil)
     }
 
     @Test("staging CA renders ca override")
