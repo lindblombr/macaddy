@@ -70,29 +70,87 @@ struct ListenersView: View {
     @ViewBuilder
     private func listenerCard(_ listener: Listener) -> some View {
         Card(title: "Listener :\(listener.port)") {
-            ForEach(listener.vhosts) { vhost in
-                vhostRow(vhost, listenerID: listener.id)
+            if let redirect = listener.redirect {
+                // Redirect listener: serves only the redirect response.
+                redirectEditor(listener, redirect)
+            } else {
+                redirectSetup(listener)
             }
+        }
+    }
+
+    /// Setup affordance shown on a normal listener: opt into redirect mode.
+    @ViewBuilder
+    private func redirectSetup(_ listener: Listener) -> some View {
+        ForEach(listener.vhosts) { vhost in
+            vhostRow(vhost, listenerID: listener.id)
+        }
+
+        HStack {
+            TextField("Hosts (comma-separated, blank = all)", text: $newHosts)
+                .textFieldStyle(.roundedBorder)
+            Button("Add vhost") {
+                let hosts = newHosts.split(separator: ",\n").map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }.filter { !$0.isEmpty }
+                model.addVHost(to: listener.id, hosts: hosts)
+                newHosts = ""
+            }
+        }
+
+        HStack {
+            Spacer()
+            Button("Make this a redirect listener…") {
+                // Default: same host, same path, https. Edit inline after.
+                model.setListenerRedirect(ListenerRedirect(uri: "https://{host}{uri}", statusCode: 301),
+                                          listenerID: listener.id)
+            }
+            .font(.callout)
+            Button("Remove listener", role: .destructive) {
+                model.removeListener(id: listener.id)
+            }
+            .font(.callout)
+        }
+    }
+
+    /// Editor for a listener that is already a redirect listener.
+    @ViewBuilder
+    private func redirectEditor(_ listener: Listener, _ redirect: ListenerRedirect) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Redirect listener — every request is redirected; no routes are served.",
+                  systemImage: "arrow.right.circle.fill")
+                .font(.callout)
+                .foregroundStyle(.secondary)
 
             HStack {
-                TextField("Hosts (comma-separated, blank = all)", text: $newHosts)
+                Text("Redirect to")
+                TextField("https://host:port{http.request.uri}", text: Binding(
+                    get: { redirect.uri },
+                    set: { model.setListenerRedirect(ListenerRedirect(uri: $0, statusCode: redirect.statusCode), listenerID: listener.id) }))
                     .textFieldStyle(.roundedBorder)
-                Button("Add vhost") {
-                    let hosts = newHosts.split(separator: ",").map {
-                        $0.trimmingCharacters(in: .whitespaces)
-                    }.filter { !$0.isEmpty }
-                    model.addVHost(to: listener.id, hosts: hosts)
-                    newHosts = ""
-                }
             }
+            .font(.callout)
 
             HStack {
+                Text("Status")
+                Picker("", selection: Binding(
+                    get: { redirect.statusCode },
+                    set: { model.setListenerRedirect(ListenerRedirect(uri: redirect.uri, statusCode: $0), listenerID: listener.id) })) {
+                    Text("301 permanent").tag(301)
+                    Text("302 temporary").tag(302)
+                }
+                .labelsHidden()
+                .frame(width: 160)
                 Spacer()
-                Button("Remove listener", role: .destructive) {
-                    model.removeListener(id: listener.id)
+                Button("Remove redirect", role: .destructive) {
+                    model.setListenerRedirect(nil, listenerID: listener.id)
                 }
                 .font(.callout)
             }
+
+            Text("Placeholders: {host} = incoming hostname, {uri} = path+query. E.g. https://{host}:8443{uri} keeps the host and path while moving to the TLS port.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

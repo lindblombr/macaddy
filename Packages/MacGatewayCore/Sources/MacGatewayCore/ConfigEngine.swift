@@ -41,6 +41,28 @@ public struct ConfigEngine: Sendable {
             var tlsConnectionPolicies: [[String: Any]] = []
             let tlsMode = listener.tlsMode ?? .plainHTTP
 
+            // Listener-level redirect (SPEC L-2): a redirect listener serves
+            // no vhosts/routes — one catch-all static_response route instead.
+            // Shape probe-verified against Caddy 2.11.9 (`redir` adapts to
+            // static_response + Location header + status_code; validates).
+            if let redirect = listener.redirect, !redirect.uri.isEmpty {
+                guard (300...399).contains(redirect.statusCode) else {
+                    throw ConfigError.invalidRedirectStatus(redirect.statusCode)
+                }
+                routes = [[
+                    "handle": [[
+                        "handler": "static_response",
+                        "headers": ["Location": [redirect.uri]],
+                        "status_code": redirect.statusCode,
+                    ]],
+                ]]
+                let redirectServer: [String: Any] = [
+                    "listen": [":\(listener.port)"], "routes": routes,
+                ]
+                servers["srv\(index)"] = redirectServer
+                continue
+            }
+
             for vhost in listener.vhosts {
                 for route in vhost.routes {
                     guard !route.upstreams.isEmpty else {
@@ -576,6 +598,8 @@ public enum ConfigError: Error, LocalizedError, Equatable {
     case emptyUpstreams(vhostID: UUID, routeID: UUID)
     case noRoutes(listenerPort: Int)
     case invalidCIDR(String)
+    /// Listener redirect status code outside 300–399.
+    case invalidRedirectStatus(Int)
     // M3 TLS
     case acmeNotConfigured
     case acmeEmailMissing
@@ -596,6 +620,8 @@ public enum ConfigError: Error, LocalizedError, Equatable {
             return "A route has no upstream backends."
         case .noRoutes(let port):
             return "Listener on port \(port) has no routes — add a virtual host with at least one route."
+        case .invalidRedirectStatus(let code):
+            return "Redirect status code \(code) is not a 3xx code. Use 301 (permanent) or 302 (temporary)."
         case .invalidCIDR(let cidr):
             return "Invalid CIDR in IP filter: \(cidr)."
         case .acmeNotConfigured:

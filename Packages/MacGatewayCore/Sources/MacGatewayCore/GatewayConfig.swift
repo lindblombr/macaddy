@@ -70,18 +70,27 @@ public struct Listener: Codable, Sendable, Identifiable, Equatable {
     /// ACME account email override for this listener (else global).
     public var acmeEmail: String?
 
+    /// Listener-level redirect (SPEC L-2): when set, the listener serves NO
+    /// vhosts/routes — every request gets a redirect response to this URI
+    /// instead. Rendered as Caddy's `redir`/static_response (probe-verified
+    /// 2026-12-05). The URI may embed Caddy placeholders ({host}, {uri},
+    /// {http.request.uri}, …) so one redirect listener can forward to a TLS
+    /// listener on another port while preserving hostname and path.
+    public var redirect: ListenerRedirect?
+
     public init(id: UUID = UUID(), port: Int,
                 tlsMode: ListenerTLSMode? = nil, acmeEmail: String? = nil,
-                vhosts: [VHost] = []) {
+                vhosts: [VHost] = [], redirect: ListenerRedirect? = nil) {
         self.id = id
         self.port = port
         self.vhosts = vhosts
         self.tlsMode = tlsMode
         self.acmeEmail = acmeEmail
+        self.redirect = redirect
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, port, vhosts, tlsMode, acmeEmail
+        case id, port, vhosts, tlsMode, acmeEmail, redirect
     }
 
     public init(from decoder: Decoder) throws {
@@ -91,6 +100,7 @@ public struct Listener: Codable, Sendable, Identifiable, Equatable {
         vhosts = try c.decodeIfPresent([VHost].self, forKey: .vhosts) ?? []
         tlsMode = try c.decodeIfPresent(ListenerTLSMode.self, forKey: .tlsMode)
         acmeEmail = try c.decodeIfPresent(String.self, forKey: .acmeEmail)
+        redirect = try c.decodeIfPresent(ListenerRedirect.self, forKey: .redirect)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -100,6 +110,38 @@ public struct Listener: Codable, Sendable, Identifiable, Equatable {
         try c.encode(vhosts, forKey: .vhosts)
         try c.encodeIfPresent(tlsMode, forKey: .tlsMode)
         try c.encodeIfPresent(acmeEmail, forKey: .acmeEmail)
+        try c.encodeIfPresent(redirect, forKey: .redirect)
+    }
+}
+
+/// Listener-level redirect (SPEC L-2). A plaintext listener with a redirect
+/// serves nothing but a redirect response — the "port 80 → HTTPS" pattern,
+/// or any other static redirect target.
+public struct ListenerRedirect: Codable, Sendable, Equatable {
+    /// Redirect target URI. May contain Caddy placeholders: {host}, {uri},
+    /// {http.request.uri}, {segment*}, etc. Example:
+    /// "https://lab4t.xyz:8443{http.request.uri}".
+    public var uri: String
+    /// HTTP status code. 301 (permanent, default) or 302 (temporary).
+    public var statusCode: Int
+
+    public init(uri: String, statusCode: Int = 301) {
+        self.uri = uri
+        self.statusCode = statusCode
+    }
+
+    private enum CodingKeys: String, CodingKey { case uri, statusCode }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        uri = try c.decode(String.self, forKey: .uri)
+        statusCode = try c.decodeIfPresent(Int.self, forKey: .statusCode) ?? 301
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(uri, forKey: .uri)
+        try c.encode(statusCode, forKey: .statusCode)
     }
 }
 

@@ -474,6 +474,16 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
+    // MARK: - Listener redirect (SPEC L-2)
+
+    /// Set/clear a listener-level redirect. A redirect listener serves only
+    /// the redirect response (vhosts/routes are ignored by the renderer).
+    func setListenerRedirect(_ redirect: ListenerRedirect?, listenerID: UUID) {
+        guard let idx = config.listeners.firstIndex(where: { $0.id == listenerID }) else { return }
+        config.listeners[idx].redirect = redirect
+        Task { await applyConfig() }
+    }
+
     func addVHost(to listenerID: UUID, hosts: [String]) {
         guard let idx = config.listeners.firstIndex(where: { $0.id == listenerID }) else { return }
         config.listeners[idx].vhosts.append(VHost(hosts: hosts))
