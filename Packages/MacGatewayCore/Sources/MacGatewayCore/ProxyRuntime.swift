@@ -54,6 +54,13 @@ public actor ProxyRuntime {
         return false
     }
 
+    /// The child process ID while running (0 when stopped). Exposed for
+    /// supervision tests and the Doctor screen (LR-3, OC-3). Actor-isolated:
+    /// external reads are `await runtime.processID`.
+    public var processID: Int32 {
+        process?.processIdentifier ?? 0
+    }
+
     // MARK: - Lifecycle
 
     /// Start the runtime. Throws if the binary is missing or the health
