@@ -17,6 +17,8 @@ struct AuthenticationView: View {
     @State private var clientSecret = ""
     @State private var metadataURL = ""
     @State private var loaded = false
+    /// Digits-only draft for the session lifetime field (no locale commas).
+    @State private var lifetimeDraft: String = "900"
 
     enum ProviderPreset: String, CaseIterable {
         case google = "Google"
@@ -132,11 +134,19 @@ struct AuthenticationView: View {
                 HStack {
                     Text("Session lifetime")
                     Spacer()
-                    TextField("seconds", value: Binding(
-                        get: { auth?.portal.tokenLifetimeSeconds ?? 900 },
-                        set: { model.updateTokenLifetime($0) }), format: .number)
+                    // Digits only — no locale thousands separators (commas).
+                    TextField("seconds", text: Binding(
+                        get: { lifetimeDraft },
+                        set: { lifetimeDraft = String($0.filter(\.isNumber).prefix(6)) }))
                         .frame(width: 90)
                         .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .onSubmit {
+                            if let v = Int(lifetimeDraft) { model.updateTokenLifetime(v) }
+                        }
+                        .onChange(of: auth?.portal.tokenLifetimeSeconds ?? 900) { _, v in
+                            lifetimeDraft = String(v)
+                        }
                     Text("sec").foregroundStyle(.secondary)
                 }
                 .font(.callout)

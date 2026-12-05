@@ -11,6 +11,9 @@ struct ListenersView: View {
     @State private var newPrefix: String = "/*"
     @State private var newDial: String = ""
     @State private var featureRoute: FeatureTarget?
+    /// Per-listener port edit drafts (digits only). Nil = show the live port.
+    @State private var portDrafts: [UUID: String] = [:]
+    @FocusState private var focusedPort: UUID?
 
     /// Identifies which route's feature sheet to present.
     struct FeatureTarget: Identifiable, Equatable {
@@ -80,25 +83,46 @@ struct ListenersView: View {
         }
     }
 
-    /// Editable bound port. Commit on Enter / focus loss; invalid or duplicate
-    /// ports are rejected with a problem message (model-side guard).
+    /// Editable bound port. Digits only — no commas or other separators can
+    /// be typed or displayed (the old `format: .number` field inserted
+    /// locale thousands separators like "8,080"). Commits on Enter or focus
+    /// loss; invalid or duplicate ports are rejected with a problem message.
     @ViewBuilder
     private func portEditor(_ listener: Listener) -> some View {
         HStack {
             Text("Bound port")
                 .font(.callout)
-            TextField("", value: Binding(
-                get: { listener.port },
-                set: { model.setListenerPort($0, listenerID: listener.id) }),
-                      format: .number)
+            TextField("", text: portDraftBinding(listener))
                 .frame(width: 90)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit { /* commit on Enter */ }
+                .monospacedDigit()
+                .focused($focusedPort, equals: listener.id)
+                .onSubmit { commitPortDraft(listener.id) }
+                .onChange(of: focusedPort) { oldValue, _ in
+                    if oldValue == listener.id { commitPortDraft(listener.id) }
+                }
             Text("The router's port-forward should point here (e.g. WAN 80 → this port).")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
         }
+    }
+
+    /// Digits-only binding: strips commas and any non-digit character as
+    /// typed, capped at 5 digits (max port 65535).
+    private func portDraftBinding(_ listener: Listener) -> Binding<String> {
+        Binding(
+            get: { portDrafts[listener.id] ?? String(listener.port) },
+            set: { newValue in
+                portDrafts[listener.id] = String(newValue.filter(\.isNumber).prefix(5))
+            })
+    }
+
+    private func commitPortDraft(_ listenerID: UUID) {
+        guard let draft = portDrafts[listenerID] else { return }
+        portDrafts[listenerID] = nil
+        guard let port = Int(draft), !draft.isEmpty else { return }
+        model.setListenerPort(port, listenerID: listenerID)
     }
 
     /// Setup affordance shown on a normal listener: opt into redirect mode.

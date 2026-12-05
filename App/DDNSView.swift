@@ -10,6 +10,8 @@ struct DDNSView: View {
     @State private var hostname = ""
     @State private var recordType: DDNSConfig.RecordType = .a
     @State private var pollInterval: Int = 60
+    /// Digits-only draft for the poll interval field (no locale commas).
+    @State private var pollDraft: String = "60"
     @State private var enabled = false
     @State private var loaded = false
     @State private var lastStatus: String?
@@ -78,9 +80,17 @@ struct DDNSView: View {
 
                 HStack {
                     Text("Check every")
-                    TextField("", value: $pollInterval, format: .number)
+                    // Digits only — no locale thousands separators (commas).
+                    TextField("", text: Binding(
+                        get: { pollDraft },
+                        set: { pollDraft = String($0.filter(\.isNumber).prefix(6)) }))
                         .frame(width: 70)
                         .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .onSubmit {
+                            if let v = Int(pollDraft) { pollInterval = v }
+                        }
+                        .onChange(of: pollInterval) { _, v in pollDraft = String(v) }
                     Text("seconds (min 30)")
                         .foregroundStyle(.secondary)
                 }
