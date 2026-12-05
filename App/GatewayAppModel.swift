@@ -75,6 +75,52 @@ final class GatewayAppModel {
     /// Runtime handle for graceful shutdown (AppDelegate).
     var runtimeForShutdown: ProxyRuntime? { runtime }
 
+    // MARK: - DDNS (M6, SPEC §6)
+
+    private var ddnsTask: Task<Void, Never>?
+
+    /// Start/refresh the DDNS poll loop from the current model. Called on
+    /// apply and at launch. Stops when DDNS is disabled or unconfigured.
+    func refreshDDNS() {
+        ddnsTask?.cancel()
+        ddnsTask = nil
+        guard let ddns = config.ddns, ddns.enabled,
+              let provider = config.dnsProvider,
+              !ddns.hostname.isEmpty else { return }
+        let coordinator = DDNSCoordinator(config: ddns, provider: provider)
+        let interval = max(30, ddns.pollIntervalSeconds)
+        ddnsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let outcome = await coordinator.pollOnce()
+                await self.recordDDNSEvent(outcome, hostname: ddns.hostname)
+                try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+            }
+        }
+    }
+
+    private func recordDDNSEvent(_ outcome: DDNSCoordinator.Outcome, hostname: String) async {
+        switch outcome {
+        case .updated(let from, let to):
+            await activity.record(category: .dns, severity: .info,
+                                  message: "DDNS updated \(hostname): \(from) → \(to)")
+        case .unchanged:
+            break // silent on no-change (DD-3: don't spam)
+        case .ipUnresolvable:
+            await activity.record(category: .dns, severity: .warning,
+                                  message: "DDNS: could not determine public IP")
+        case .error(let msg):
+            await activity.record(category: .dns, severity: .error,
+                                  message: "DDNS error for \(hostname): \(msg)")
+        }
+    }
+
+    func updateDDNS(_ ddns: DDNSConfig?) {
+        config.ddns = ddns
+        persistModel()
+        refreshDDNS()
+    }
+
     // MARK: - Auto-start (LR-4 / OC-2)
 
     /// Start the proxy automatically at app launch when the runtime is

@@ -12,6 +12,7 @@ struct ContentView: View {
                 Label("Overview", systemImage: "gauge.with.dots.needle.67percent").tag(Panel.overview)
                 Label("Listeners & Routes", systemImage: "network").tag(Panel.listeners)
                 Label("TLS", systemImage: "lock.shield").tag(Panel.tls)
+                Label("DDNS", systemImage: "globe.americas").tag(Panel.ddns)
                 Label("Authentication", systemImage: "person.badge.key").tag(Panel.auth)
                 Label("Activity", systemImage: "waveform.path.ecg").tag(Panel.activity)
                 Label("History", systemImage: "clock.arrow.circlepath").tag(Panel.history)
@@ -23,6 +24,7 @@ struct ContentView: View {
             case .overview, .none: OverviewView(model: model)
             case .listeners: ListenersView(model: model)
             case .tls: TLSView(model: model)
+            case .ddns: DDNSView(model: model)
             case .auth: AuthenticationView(model: model)
             case .activity: ActivityView(model: model)
             case .history: HistoryView(model: model)
@@ -36,8 +38,10 @@ struct ContentView: View {
             AppDelegate.sharedModel = model
             // LR-4/OC-2: resume the proxy automatically at launch.
             Task { await model.autoStartIfNeeded() }
+            // M6: resume the DDNS poll loop if configured.
+            model.refreshDDNS()
         }
     }
 
-    enum Panel: Hashable { case overview, listeners, tls, auth, activity, history, logs }
+    enum Panel: Hashable { case overview, listeners, tls, ddns, auth, activity, history, logs }
 }

@@ -9,18 +9,22 @@ public struct GatewayConfig: Codable, Sendable, Equatable {
     public var acme: ACMEConfig?
     /// M3: DNS provider credentials for DNS-01 (SPEC TLS-2; reused by DDNS in M6).
     public var dnsProvider: DNSProviderConfig?
+    /// M6: DDNS settings (SPEC §6). Nil or enabled=false → no DDNS.
+    public var ddns: DDNSConfig?
     /// M4: authentication settings (SPEC §4.4). Nil = no auth (M1-M3 behavior).
     public var auth: AuthSettings?
 
     public init(listeners: [Listener] = [], acme: ACMEConfig? = nil,
-                dnsProvider: DNSProviderConfig? = nil, auth: AuthSettings? = nil) {
+                dnsProvider: DNSProviderConfig? = nil, auth: AuthSettings? = nil,
+                ddns: DDNSConfig? = nil) {
         self.listeners = listeners
         self.acme = acme
         self.dnsProvider = dnsProvider
         self.auth = auth
+        self.ddns = ddns
     }
 
-    private enum CodingKeys: String, CodingKey { case listeners, acme, dnsProvider, auth }
+    private enum CodingKeys: String, CodingKey { case listeners, acme, dnsProvider, auth, ddns }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -28,6 +32,7 @@ public struct GatewayConfig: Codable, Sendable, Equatable {
         acme = try c.decodeIfPresent(ACMEConfig.self, forKey: .acme)
         dnsProvider = try c.decodeIfPresent(DNSProviderConfig.self, forKey: .dnsProvider)
         auth = try c.decodeIfPresent(AuthSettings.self, forKey: .auth)
+        ddns = try c.decodeIfPresent(DDNSConfig.self, forKey: .ddns)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -36,6 +41,7 @@ public struct GatewayConfig: Codable, Sendable, Equatable {
         try c.encodeIfPresent(acme, forKey: .acme)
         try c.encodeIfPresent(dnsProvider, forKey: .dnsProvider)
         try c.encodeIfPresent(auth, forKey: .auth)
+        try c.encodeIfPresent(ddns, forKey: .ddns)
     }
 
     /// Default model for one-click enablement (OC-1): one plain-HTTP listener
