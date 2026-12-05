@@ -1,5 +1,7 @@
 import SwiftUI
 import MacGatewayCore
+import Network
+import os
 
 /// M1 composition root. Owns:
 /// - the gateway model (single per-machine config, SPEC §12.4)
@@ -627,6 +629,126 @@ final class GatewayAppModel {
     /// A-7: key for an OAuth provider's client secret (for UI state checks).
     func providerSecretKey(_ providerName: String) -> String {
         "oidc.\(providerName).client_secret"
+    }
+
+    // MARK: - M7: Doctor + metrics (OC-3)
+
+    private(set) var doctorReport: Doctor.Report?
+    private(set) var metricsSnapshot: MetricsParser.Snapshot?
+    private(set) var doctorRunning = false
+
+    /// Run the full Doctor battery. Injects live state: runtime process,
+    /// admin API, cert store, DDNS activity, and TCP-dials every upstream.
+    func runDoctor() async {
+        doctorRunning = true
+        defer { doctorRunning = false }
+
+        // Runtime + admin reachability.
+        let isInstalled = installer.isInstalled
+        let isRunning = isRuntimeRunning
+        let client = CaddyAdminClient(port: adminPort)
+        let adminReachable = await client.healthy()
+
+        // Versions: installed provenance vs the app's expected pin.
+        var installedVersion: String?
+        if let data = try? Data(contentsOf: paths.provenance),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            installedVersion = obj["caddy"] as? String
+        }
+        let expectedVersion = Self.expectedCaddyVersion
+
+        // Cert expiry from the app's cert store.
+        let certExpiry = CertScanner().scanCerts(certsRoot: paths.certsDir)
+
+        // DDNS freshness from the activity feed.
+        let ddnsEnabled = config.ddns?.enabled == true
+        let lastDDNS = await activity.events
+            .filter { $0.category == .dns && $0.message.contains("updated") }
+            .map(\.timestamp).max()
+
+        // Backend reachability: TCP-dial each unique upstream dial address.
+        var upstreams: [String] = []
+        for listener in config.listeners {
+            for vhost in listener.vhosts {
+                for route in vhost.routes {
+                    for up in route.upstreams where !upstreams.contains(up.dial) {
+                        upstreams.append(up.dial)
+                    }
+                }
+            }
+        }
+        var reachable: [String: Bool] = [:]
+        for dial in upstreams {
+            reachable[dial] = await Self.tcpReachable(dial)
+        }
+
+        doctorReport = Doctor().run(
+            installedVersion: installedVersion, expectedVersion: expectedVersion,
+            isInstalled: isInstalled, isRunning: isRunning,
+            adminReachable: adminReachable,
+            ports: config.listeners.map(\.port),
+            certExpiryDates: certExpiry,
+            ddnsEnabled: ddnsEnabled, lastDDNSUpdate: lastDDNS,
+            pollIntervalSeconds: config.ddns?.pollIntervalSeconds ?? 60,
+            upstreams: upstreams, reachable: reachable)
+    }
+
+    /// The Caddy version this app build pins (mirrors runtime/build-caddy.sh).
+    static let expectedCaddyVersion = "v2.11.9"
+
+    /// TCP-dial a host:port with a short timeout. Returns true on connect.
+    static func tcpReachable(_ dial: String, timeout: TimeInterval = 2) async -> Bool {
+        // dial may be "host:port" or "http://host:port" — strip scheme.
+        var address = dial
+        if let schemeRange = address.range(of: "://") {
+            address = String(address[address.index(after: schemeRange.upperBound)...])
+        }
+        // Strip any path.
+        if let slash = address.firstIndex(of: "/") {
+            address = String(address[address.startIndex..<slash])
+        }
+        let parts = address.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, let port = Int(parts[1]) else { return false }
+        let host = String(parts[0])
+        
+        return await withCheckedContinuation { continuation in
+            let state = OSAllocatedUnfairLock(initialState: false)
+            let conn = NWConnection(host: NWEndpoint.Host(host),
+                                    port: NWEndpoint.Port(integerLiteral: UInt16(clamping: port)),
+                                    using: .tcp)
+            conn.stateUpdateHandler = { newState in
+                switch newState {
+                case .ready:
+                    state.withLock { $0 = true }
+                    conn.cancel()
+                    continuation.resume(returning: true)
+                case .failed, .cancelled:
+                    if !state.withLock({ $0 }) {
+                        continuation.resume(returning: false)
+                    }
+                default:
+                    break
+                }
+            }
+            conn.start(queue: .global())
+            // Timeout guard.
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                if !state.withLock({ $0 }) {
+                    conn.cancel()
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+    }
+
+    /// Scrape + parse Caddy's Prometheus metrics.
+    func refreshMetrics() async {
+        let client = CaddyAdminClient(port: adminPort)
+        if let data = try? await client.metrics(),
+           let text = String(data: data, encoding: .utf8) {
+            metricsSnapshot = MetricsParser().parse(text)
+        }
     }
 
     func removeAuthProvider(_ id: UUID) {

@@ -1,0 +1,226 @@
+import Foundation
+
+/// M7: "Doctor" screen engine (SPEC OC-3).
+///
+/// Runs a battery of health checks and returns a structured report:
+/// - runtime process state + admin API reachability
+/// - installed runtime version vs app expectation (provenance)
+/// - listener port binding sanity
+/// - ACME certificate expiry (from the certs dir + Caddy storage)
+/// - DDNS record freshness (last activity event vs poll interval)
+/// - backend reachability (TCP dial to each upstream)
+///
+/// Checks are pure functions of injected inputs so they are unit-testable
+/// without a live runtime; the app model supplies live data.
+public struct Doctor: Sendable {
+
+    public enum CheckStatus: String, Sendable, Equatable {
+        case ok
+        case warning
+        case fail
+    }
+
+    public struct Check: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let status: CheckStatus
+        public let detail: String
+        /// Optional remediation hint shown under the check.
+        public let hint: String?
+
+        public init(id: String, title: String, status: CheckStatus,
+                    detail: String, hint: String? = nil) {
+            self.id = id
+            self.title = title
+            self.status = status
+            self.detail = detail
+            self.hint = hint
+        }
+    }
+
+    public struct Report: Sendable, Equatable {
+        public let checks: [Check]
+        public let generatedAt: Date
+
+        public var worstStatus: CheckStatus {
+            if checks.contains(where: { $0.status == .fail }) { return .fail }
+            if checks.contains(where: { $0.status == .warning }) { return .warning }
+            return .ok
+        }
+
+        public init(checks: [Check], generatedAt: Date = Date()) {
+            self.checks = checks
+            self.generatedAt = generatedAt
+        }
+    }
+
+    public init() {}
+
+    // MARK: - Individual checks (pure; inputs injected)
+
+    /// Runtime + admin API reachability.
+    public func runtimeCheck(isInstalled: Bool, isRunning: Bool,
+                             adminReachable: Bool) -> Check {
+        if !isInstalled {
+            return Check(id: "runtime", title: "Proxy runtime", status: .fail,
+                         detail: "Runtime not installed.",
+                         hint: "Use Enable Gateway on the Overview screen.")
+        }
+        if !isRunning {
+            return Check(id: "runtime", title: "Proxy runtime", status: .fail,
+                         detail: "Runtime is not running.",
+                         hint: "Start it from the Overview screen.")
+        }
+        if !adminReachable {
+            return Check(id: "runtime", title: "Proxy runtime", status: .warning,
+                         detail: "Runtime process is up but the admin API is not answering.",
+                         hint: "It may still be starting; re-run the doctor in a moment.")
+        }
+        return Check(id: "runtime", title: "Proxy runtime", status: .ok,
+                     detail: "Running and admin API reachable.")
+    }
+
+    /// Installed runtime version vs the version this app was built against.
+    public func versionCheck(installedVersion: String?, expectedVersion: String?) -> Check {
+        guard let installed = installedVersion, !installed.isEmpty else {
+            return Check(id: "version", title: "Runtime version", status: .warning,
+                         detail: "No provenance record for the installed runtime.",
+                         hint: "Re-enable the gateway to restore the embedded runtime.")
+        }
+        guard let expected = expectedVersion, !expected.isEmpty else {
+            return Check(id: "version", title: "Runtime version", status: .ok,
+                         detail: "Installed runtime \(installed).")
+        }
+        if installed == expected {
+            return Check(id: "version", title: "Runtime version", status: .ok,
+                         detail: "Runtime \(installed) matches the app's pinned version.")
+        }
+        return Check(id: "version", title: "Runtime version", status: .warning,
+                     detail: "Installed runtime \(installed) differs from pinned \(expected).",
+                     hint: "An update may be pending, or the runtime was replaced manually.")
+    }
+
+    /// Listener ports: are they in the valid range, and are any duplicated?
+    public func listenerCheck(ports: [Int]) -> Check {
+        guard !ports.isEmpty else {
+            return Check(id: "listeners", title: "Listeners", status: .warning,
+                         detail: "No listeners configured — the proxy has nothing to serve.",
+                         hint: "Add a listener on the Listeners & Routes screen.")
+        }
+        let invalid = ports.filter { !(1...65535).contains($0) }
+        if !invalid.isEmpty {
+            return Check(id: "listeners", title: "Listeners", status: .fail,
+                         detail: "Invalid port(s): \(invalid.map(String.init).joined(separator: ", ")).")
+        }
+        let duplicates = Dictionary(grouping: ports, by: { $0 }).filter { $0.value.count > 1 }.keys
+        if !duplicates.isEmpty {
+            return Check(id: "listeners", title: "Listeners", status: .fail,
+                         detail: "Duplicate listener port(s): \(duplicates.map(String.init).joined(separator: ", ")).",
+                         hint: "Each port can only be bound by one listener.")
+        }
+        return Check(id: "listeners", title: "Listeners", status: .ok,
+                     detail: "\(ports.count) listener(s): \(ports.map(String.init).joined(separator: ", ")).")
+    }
+
+    /// ACME certificate expiry. `certExpiryDates` maps hostname → expiry.
+    /// Certs expiring within `warningDays` are warnings; expired are fails.
+    public func certificateCheck(certExpiryDates: [String: Date],
+                                 warningDays: Int = 21,
+                                 now: Date = Date()) -> Check {
+        guard !certExpiryDates.isEmpty else {
+            return Check(id: "certs", title: "Certificates", status: .warning,
+                         detail: "No issued certificates found yet.",
+                         hint: "Certs issue automatically once a vhost has a resolvable hostname and ACME is configured.")
+        }
+        let soon = now.addingTimeInterval(Double(warningDays) * 86400)
+        var expired: [String] = []
+        var expiringSoon: [String] = []
+        var valid = 0
+        for (host, expiry) in certExpiryDates {
+            if expiry < now {
+                expired.append(host)
+            } else if expiry < soon {
+                expiringSoon.append(host)
+            } else {
+                valid += 1
+            }
+        }
+        if !expired.isEmpty {
+            return Check(id: "certs", title: "Certificates", status: .fail,
+                         detail: "Expired: \(expired.joined(separator: ", ")).",
+                         hint: "Re-run the doctor after Caddy renews; check ACME email + DNS-01 config if this persists.")
+        }
+        if !expiringSoon.isEmpty {
+            return Check(id: "certs", title: "Certificates", status: .warning,
+                         detail: "Expiring within \(warningDays) days: \(expiringSoon.joined(separator: ", ")).",
+                         hint: "Caddy renews automatically at <30 days; this is informational.")
+        }
+        return Check(id: "certs", title: "Certificates", status: .ok,
+                     detail: "\(valid) certificate(s) valid beyond \(warningDays) days.")
+    }
+
+    /// DDNS freshness: was the last DDNS activity within a sane window of the
+    /// poll interval? `lastDDNSUpdate` nil = never updated.
+    public func ddnsCheck(ddnsEnabled: Bool, lastDDNSUpdate: Date?,
+                         pollIntervalSeconds: Int,
+                         now: Date = Date()) -> Check {
+        guard ddnsEnabled else {
+            return Check(id: "ddns", title: "DDNS", status: .ok,
+                         detail: "DDNS is disabled — the record is managed manually.")
+        }
+        guard let last = lastDDNSUpdate else {
+            return Check(id: "ddns", title: "DDNS", status: .warning,
+                         detail: "DDNS enabled but no record update has been observed yet.",
+                         hint: "The first poll may not have run yet; check the Activity panel.")
+        }
+        // Allow 3× the poll interval before flagging staleness (tolerates a
+        // few skipped polls without crying wolf).
+        let staleAfter = Double(max(30, pollIntervalSeconds)) * 3
+        let age = now.timeIntervalSince(last)
+        if age > staleAfter {
+            return Check(id: "ddns", title: "DDNS", status: .warning,
+                         detail: "Last DDNS update was \(Int(age / 60)) min ago (expected ≤ \(Int(staleAfter / 60)) min).",
+                         hint: "Check the DNS provider token in the keychain and the Activity panel for errors.")
+        }
+        return Check(id: "ddns", title: "DDNS", status: .ok,
+                     detail: "Record fresh (updated \(Int(age))s ago).")
+    }
+
+    /// Backend reachability: TCP-dial each unique upstream and report.
+    /// `reachable` is injected (the app does the actual dialing async).
+    public func backendCheck(upstreams: [String],
+                             reachable: [String: Bool]) -> Check {
+        guard !upstreams.isEmpty else {
+            return Check(id: "backends", title: "Backends", status: .ok,
+                         detail: "No backends configured.")
+        }
+        let unreachable = upstreams.filter { reachable[$0] != true }
+        if unreachable.isEmpty {
+            return Check(id: "backends", title: "Backends", status: .ok,
+                         detail: "All \(upstreams.count) backend(s) reachable.")
+        }
+        return Check(id: "backends", title: "Backends", status: .warning,
+                     detail: "Unreachable: \(unreachable.joined(separator: ", ")).",
+                     hint: "The service may be down, or the dial address is wrong. Requests to it will 502.")
+    }
+
+    /// Run the full battery from injected live inputs.
+    public func run(installedVersion: String?, expectedVersion: String?,
+                    isInstalled: Bool, isRunning: Bool, adminReachable: Bool,
+                    ports: [Int], certExpiryDates: [String: Date],
+                    ddnsEnabled: Bool, lastDDNSUpdate: Date?, pollIntervalSeconds: Int,
+                    upstreams: [String], reachable: [String: Bool],
+                    now: Date = Date()) -> Report {
+        let checks = [
+            runtimeCheck(isInstalled: isInstalled, isRunning: isRunning,
+                         adminReachable: adminReachable),
+            versionCheck(installedVersion: installedVersion, expectedVersion: expectedVersion),
+            listenerCheck(ports: ports),
+            certificateCheck(certExpiryDates: certExpiryDates, now: now),
+            ddnsCheck(ddnsEnabled: ddnsEnabled, lastDDNSUpdate: lastDDNSUpdate,
+                      pollIntervalSeconds: pollIntervalSeconds, now: now),
+            backendCheck(upstreams: upstreams, reachable: reachable),
+        ]
+        return Report(checks: checks, generatedAt: now)
+    }
+}

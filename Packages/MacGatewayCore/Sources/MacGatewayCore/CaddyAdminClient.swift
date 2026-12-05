@@ -45,6 +45,14 @@ public struct CaddyAdminClient: Sendable {
         return data
     }
 
+    /// M7: scrape Prometheus metrics from the runtime (probe-verified live
+    /// 2026-12-05: /metrics returns Prometheus text exposition).
+    public func metrics() async throws -> Data {
+        let (data, response) = try await session(timeout: 5).data(from: baseURL.appendingPathComponent("metrics"))
+        try Self.ensureOK(response, data: data)
+        return data
+    }
+
     /// Apply a full config atomically. Throws AdminError with Caddy's own
     /// error message on rejection (CF-1/CF-6 surface path).
     public func apply(_ configJSON: Data) async throws {
