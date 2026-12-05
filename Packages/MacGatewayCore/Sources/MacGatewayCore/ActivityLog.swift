@@ -55,22 +55,30 @@ public enum ActivityClassifier {
         default: severity = .info
         }
 
+        // Compose the displayed message: Caddy's `msg` alone is often a bare
+        // verdict ("could not get certificate from issuer"); the `error`
+        // field carries the actual reason. Append it when present.
+        func displayMessage() -> String {
+            guard let detail = line.errorDetail, !detail.isEmpty else { return line.message }
+            return "\(line.message): \(detail)"
+        }
+
         // Certificate management: anything tls/acme/cert related.
         if logger.hasPrefix("tls") || msg.contains("certificate") || msg.contains("acme")
             || msg.contains("renewal") || msg.contains("ocsp") {
             return ActivityEvent(category: .certificate, severity: severity,
-                                 message: line.message)
+                                 message: displayMessage())
         }
         // DNS record updates (DDNS client + DNS-01 challenge plumbing).
         if msg.contains("dns") && (msg.contains("record") || msg.contains("challenge")
                                     || msg.contains("provider") || msg.contains("update")) {
-            return ActivityEvent(category: .dns, severity: severity, message: line.message)
+            return ActivityEvent(category: .dns, severity: severity, message: displayMessage())
         }
         // Runtime lifecycle worth surfacing.
         if msg.contains("shutting down") || msg.contains("server running")
             || msg.contains("provision") || msg.contains("exit") || severity == .error {
             return ActivityEvent(category: .runtime, severity: severity,
-                                 message: line.message)
+                                 message: displayMessage())
         }
         return nil
     }

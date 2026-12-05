@@ -9,6 +9,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "MacGatewayCore"),
-        .testTarget(name: "MacGatewayCoreTests", dependencies: ["MacGatewayCore"]),
+        .testTarget(name: "MacGatewayCoreTests", dependencies: ["MacGatewayCore"],
+                    exclude: ["Fixtures"]),
     ]
 )

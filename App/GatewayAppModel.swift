@@ -155,6 +155,9 @@ final class GatewayAppModel {
         self.updater = RuntimeUpdater(paths: paths)
         self.config = (try? store.seedStarterModelIfNeeded()) ?? .starterModel
         migrateLegacySecretsIfNeeded()
+        // Load persisted activity history so the Activity panel shows past
+        // events (cert issues, DDNS updates) after a relaunch, not just new ones.
+        Task { await activity.load() }
     }
 
     // MARK: - A-7: secrets migration (inline JSON → keychain)

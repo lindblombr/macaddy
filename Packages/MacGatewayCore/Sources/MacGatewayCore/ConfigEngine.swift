@@ -188,8 +188,17 @@ public struct ConfigEngine: Sendable {
         guard !email.isEmpty else {
             throw ConfigError.acmeEmailMissing
         }
+        // Wildcards REQUIRE DNS-01 (HTTP-01 can't issue them). Otherwise, when
+        // a DNS provider is configured we OFFER DNS-01 to the issuer as well:
+        // behind NAT (the common mac-gateway deployment) HTTP-01/TLS-ALPN-01
+        // need ports 80/443 reachable from the internet, which they usually
+        // aren't. Caddy then prefers whichever challenge LE can complete, and
+        // DNS-01 works with zero open ports. A vhost can still force/avoid via
+        // vhostTLS.forceDNS01. (M3 proved this path live against LE staging.)
+        let hasDNSProvider = config.dnsProvider != nil
         let usesDNS01 = vhostTLS.forceDNS01 == true
             || subjects.contains { $0.hasPrefix("*") }
+            || (hasDNSProvider && vhostTLS.forceDNS01 != false)
 
         var issuer: [String: Any] = ["module": "acme", "email": email]
         if acme.caURL != ACMEConfig.letsEncryptProduction {

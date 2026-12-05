@@ -7,14 +7,20 @@ public struct LogLine: Sendable, Identifiable, Equatable {
     public let level: String
     public let logger: String?
     public let message: String
+    /// Caddy's structured `error` field (the actual failure detail). When the
+    /// classifier sees an error-level line without this, the message alone is
+    /// often useless ("could not get certificate from issuer" — why?).
+    public let errorDetail: String?
     /// True when the line was not Caddy JSON (raw stdout/stderr).
     public let raw: Bool
 
-    public init(timestamp: Date?, level: String, logger: String?, message: String, raw: Bool = false) {
+    public init(timestamp: Date?, level: String, logger: String?, message: String,
+                errorDetail: String? = nil, raw: Bool = false) {
         self.timestamp = timestamp
         self.level = level
         self.logger = logger
         self.message = message
+        self.errorDetail = errorDetail
         self.raw = raw
     }
 
@@ -32,11 +38,20 @@ public struct LogLine: Sendable, Identifiable, Equatable {
         } else {
             ts = nil
         }
+        // Caddy puts the real failure reason in "error" (string) or nests it
+        // under "error" as an object. Capture both shapes.
+        var errorDetail: String?
+        if let errStr = obj["error"] as? String {
+            errorDetail = errStr
+        } else if let errObj = obj["error"] as? [String: Any] {
+            errorDetail = errObj.map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
+        }
         return LogLine(
             timestamp: ts,
             level: (obj["level"] as? String) ?? "info",
             logger: obj["logger"] as? String,
-            message: (obj["msg"] as? String) ?? trimmed
+            message: (obj["msg"] as? String) ?? trimmed,
+            errorDetail: errorDetail
         )
     }
 }
