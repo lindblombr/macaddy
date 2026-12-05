@@ -25,15 +25,21 @@ public struct GatewayPaths: Sendable {
     public var caddyBinary: URL { runtimeDir.appendingPathComponent("caddy") }
     /// Provenance record for the installed binary (UP-2).
     public var provenance: URL { runtimeDir.appendingPathComponent("provenance.json") }
+    /// Installed update record (M5 UP-2/UP-5): version, sha256, changelog.
+    public var updateRecord: URL { runtimeDir.appendingPathComponent("update-record.json") }
+    /// Staging area for update downloads (M5 UP-4).
+    public var stagingDir: URL { runtimeDir.appendingPathComponent("staging", isDirectory: true) }
     /// Persisted gateway model (single config per machine — SPEC §12.4).
     public var gatewayModel: URL { configDir.appendingPathComponent("gateway.json") }
     /// Settings (autoStart etc).
     public var settings: URL { configDir.appendingPathComponent("settings.json") }
     /// Last rendered Caddy JSON (what the runtime was started/reloaded with).
     public var caddyConfig: URL { configDir.appendingPathComponent("caddy.json") }
+    /// Activity log (M5): JSONL, append-only.
+    public var activityLog: URL { logsDir.appendingPathComponent("activity.jsonl") }
 
     public func ensureDirectories() throws {
-        for dir in [root, runtimeDir, configDir, historyDir, logsDir, certsDir] {
+        for dir in [root, runtimeDir, configDir, historyDir, logsDir, certsDir, stagingDir] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }

@@ -13,6 +13,7 @@ struct ContentView: View {
                 Label("Listeners & Routes", systemImage: "network").tag(Panel.listeners)
                 Label("TLS", systemImage: "lock.shield").tag(Panel.tls)
                 Label("Authentication", systemImage: "person.badge.key").tag(Panel.auth)
+                Label("Activity", systemImage: "waveform.path.ecg").tag(Panel.activity)
                 Label("History", systemImage: "clock.arrow.circlepath").tag(Panel.history)
                 Label("Logs", systemImage: "text.alignleft").tag(Panel.logs)
             }
@@ -23,6 +24,7 @@ struct ContentView: View {
             case .listeners: ListenersView(model: model)
             case .tls: TLSView(model: model)
             case .auth: AuthenticationView(model: model)
+            case .activity: ActivityView(model: model)
             case .history: HistoryView(model: model)
             case .logs: LogsView(model: model)
             }
@@ -30,5 +32,5 @@ struct ContentView: View {
         .frame(minWidth: 860, minHeight: 560)
     }
 
-    enum Panel: Hashable { case overview, listeners, tls, auth, history, logs }
+    enum Panel: Hashable { case overview, listeners, tls, auth, activity, history, logs }
 }

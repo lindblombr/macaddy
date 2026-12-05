@@ -13,6 +13,7 @@ struct OverviewView: View {
                 statusCard
                 enablementCard
                 lifecycleCard
+                runtimeInfoCard
 
                 if !model.problems.isEmpty {
                     problemsCard
@@ -115,6 +116,41 @@ struct OverviewView: View {
                     .disabled(!model.isRuntimeRunning)
             }
             .controlSize(.regular)
+        }
+    }
+
+    // MARK: - Runtime info (M5 UP-2/UP-5)
+
+    private var runtimeInfoCard: some View {
+        Card(title: "Runtime") {
+            VStack(alignment: .leading, spacing: 6) {
+                if let record = model.updater.installedRecord {
+                    HStack {
+                        Text("Version \(record.version)")
+                        if record.securityRelevant {
+                            Label("security release", systemImage: "exclamationmark.shield")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .font(.callout)
+                    if let summary = record.changelogSummary {
+                        Text(summary).font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if let prov = try? Data(contentsOf: model.paths.provenance),
+                          let obj = (try? JSONSerialization.jsonObject(with: prov)) as? [String: Any],
+                          let caddy = obj["caddy"] as? String {
+                    // Embedded-runtime provenance (UP-2) as a compact line.
+                    Text("Embedded runtime: Caddy \(caddy)").font(.callout)
+                } else {
+                    Text("Runtime not installed yet.").font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Text(model.updater.feedURL == nil
+                     ? "Update feed: not configured (embedded-runtime mode, §12.5)"
+                     : "Update feed: \(model.updater.feedURL?.absoluteString ?? "")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

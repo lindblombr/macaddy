@@ -149,7 +149,7 @@ public struct RuntimeInstaller: Sendable {
 
     // MARK: - Helpers
 
-    static var minisignPath: String {
+    public static var minisignPath: String {
         for candidate in ["/opt/homebrew/bin/minisign", "/usr/local/bin/minisign"] {
             if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
         }

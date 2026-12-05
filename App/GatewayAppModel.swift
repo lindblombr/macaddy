@@ -36,6 +36,10 @@ final class GatewayAppModel {
 
     private var runtime: ProxyRuntime?
     private let engine: ConfigEngine
+    /// M5: activity visibility feed (cert management, DNS, runtime, config).
+    public let activity = ActivityLog(fileURL: GatewayPaths.live.activityLog)
+    /// M5: runtime updater (UP-1..UP-6). Feed disabled by default (§12.5).
+    public var updater: RuntimeUpdater
     /// CF-4: automatic rollback state machine (soak window + crash threshold).
     let rollback = RollbackCoordinator()
     private var soakTimer: Task<Void, Never>?
@@ -56,6 +60,7 @@ final class GatewayAppModel {
         self.store = GatewayStore(paths: paths)
         self.installer = RuntimeInstaller(paths: paths)
         self.engine = ConfigEngine(binaryURL: paths.caddyBinary)
+        self.updater = RuntimeUpdater(paths: paths)
         self.config = (try? store.seedStarterModelIfNeeded()) ?? .starterModel
     }
 
@@ -91,7 +96,11 @@ final class GatewayAppModel {
             Task { @MainActor in self?.handleRuntimeState(state) }
         }
         rt.onLogLine = { [weak self] line in
-            Task { @MainActor in self?.appendLog(line) }
+            Task { @MainActor in
+                self?.appendLog(line)
+                // M5: classify notable lines into the activity feed.
+                await self?.activity.ingestCaddyLine(line)
+            }
         }
         runtime = rt
         let json = try engine.render(config, adminPort: adminPort)
@@ -102,6 +111,7 @@ final class GatewayAppModel {
         if let snap = snapshotCurrent("started") {
             await rollback.setRevertTarget(snap)
         }
+        await activity.record(category: .runtime, message: "Proxy started (admin 127.0.0.1:\(adminPort))")
         startSoakTimer()
     }
 
@@ -111,7 +121,9 @@ final class GatewayAppModel {
         runtimeState = state
         Task { @MainActor in
             switch state {
-            case .crashed:
+            case .crashed(let reason):
+                await activity.record(category: .runtime, severity: .error,
+                                      message: "Proxy crashed: \(reason)")
                 if let revertURL = await rollback.recordCrash() {
                     await performRollback(to: revertURL, reason: "crash threshold reached")
                 }
@@ -157,6 +169,8 @@ final class GatewayAppModel {
         }
         lastRollbackNotice = "Reverted to previous working configuration (\(reason))."
         problems.append(lastRollbackNotice!)
+        await activity.record(category: .config, severity: .warning,
+                              message: "Rolled back to previous configuration (\(reason))")
     }
 
     /// CF-5: manual revert to a history snapshot.
@@ -167,6 +181,7 @@ final class GatewayAppModel {
 
     func stopRuntime() async {
         await runtime?.stop()
+        await activity.record(category: .runtime, message: "Proxy stopped")
     }
 
     func restartRuntime() async {
@@ -177,8 +192,48 @@ final class GatewayAppModel {
             do { try store.snapshotConfig(json, summary: "restarted") } catch {
                 problems.append("History snapshot failed: \(error.localizedDescription)")
             }
+            await activity.record(category: .runtime, message: "Proxy restarted")
         } catch {
             problems.append(error.localizedDescription)
+            await activity.record(category: .runtime, severity: .error,
+                                  message: "Restart failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - M5: runtime updates (UP-1..UP-6)
+
+    /// Update the runtime from the configured feed. On failure, the updater
+    /// has already restored the previous binary; we then verify health and
+    /// record the outcome in the activity feed (UP-4 + visibility).
+    func applyRuntimeUpdate(candidate: RuntimeUpdater.UpdateCandidate,
+                            signingPublicKey: URL) async {
+        await activity.record(category: .update,
+                              message: "Updating runtime to \(candidate.version)…")
+        do {
+            let record = try await updater.performUpdate(
+                candidate: candidate,
+                signingPublicKey: signingPublicKey,
+                minisignPath: RuntimeInstaller.minisignPath)
+            await activity.record(category: .update,
+                                  severity: candidate.securityRelevant ? .warning : .info,
+                                  message: "Runtime updated to \(record.version)"
+                                    + (candidate.securityRelevant ? " (SECURITY RELEASE)" : ""))
+            // Restart onto the new binary and verify it comes up.
+            do {
+                try await startRuntime()
+                await activity.record(category: .update,
+                                      message: "Updated runtime is healthy and serving")
+            } catch {
+                try? updater.revertToPrevious()
+                problems.append("Update failed health check — reverted: \(error.localizedDescription)")
+                await activity.record(category: .update, severity: .error,
+                                      message: "Updated runtime failed health check — reverted to previous binary")
+                try? await startRuntime()
+            }
+        } catch {
+            problems.append(error.localizedDescription)
+            await activity.record(category: .update, severity: .error,
+                                  message: "Update failed: \(error.localizedDescription)")
         }
     }
 
@@ -189,6 +244,7 @@ final class GatewayAppModel {
             // Not running: persist + snapshot only; start will pick it up.
             persistModel()
             snapshotCurrent("edited")
+            await activity.record(category: .config, message: "Config saved (proxy not running — will apply on start)")
             return
         }
         do {
@@ -196,6 +252,8 @@ final class GatewayAppModel {
             let outcome = try await engine.validate(json)
             guard outcome.valid else {
                 problems.append(contentsOf: outcome.errors)
+                await activity.record(category: .config, severity: .error,
+                                      message: "Config rejected by validation: \(outcome.errors.first ?? "unknown")")
                 return
             }
             // CF-4: BEFORE this edit lands, snapshot the currently-running
@@ -214,6 +272,8 @@ final class GatewayAppModel {
                     await performRollback(to: revertURL, reason: "apply rejected")
                 } else {
                     problems.append(error.localizedDescription)
+                    await activity.record(category: .config, severity: .error,
+                                          message: "Config apply rejected: \(error.localizedDescription)")
                 }
                 return
             }
@@ -224,6 +284,7 @@ final class GatewayAppModel {
             }
             currentRunningModel = config
             persistModel()
+            await activity.record(category: .config, message: "Config applied (validated, atomic reload)")
         } catch let ConfigError.invalidListenerPort(port) {
             problems.append("Listener port \(port) is invalid.")
         } catch {
