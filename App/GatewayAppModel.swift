@@ -55,6 +55,44 @@ final class GatewayAppModel {
         return false
     }
 
+    // MARK: - Shutdown reaping (orphan bug fix, 2026-12-05)
+
+    /// Synchronous snapshot of the child PID for the AppDelegate's signal
+    /// handler (no await available there). Refreshed on start AND whenever
+    /// the runtime reports running (watchdog restarts change the PID).
+    /// Written to BOTH the instance property and the atomic global the
+    /// signal handler reads.
+    private(set) var lastKnownChildPID: Int32 = 0
+
+    private func refreshChildPID() {
+        Task { @MainActor [weak self] in
+            let pid = await self?.runtime?.processID ?? 0
+            self?.lastKnownChildPID = pid
+            gatewayChildPIDSnapshot = pid
+        }
+    }
+
+    /// Runtime handle for graceful shutdown (AppDelegate).
+    var runtimeForShutdown: ProxyRuntime? { runtime }
+
+    // MARK: - Auto-start (LR-4 / OC-2)
+
+    /// Start the proxy automatically at app launch when the runtime is
+    /// installed and the user hasn't disabled auto-start. Called from
+    /// ContentView.onAppear.
+    func autoStartIfNeeded() async {
+        guard installer.isInstalled else { return }
+        let settings = (try? store.loadSettingsOrDefault()) ?? .default
+        guard settings.autoStart else { return }
+        if case .stopped = runtimeState {
+            do {
+                try await startRuntime()
+            } catch {
+                problems.append("Auto-start failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
     init(paths: GatewayPaths = .live) {
         self.paths = paths
         self.store = GatewayStore(paths: paths)
@@ -111,6 +149,7 @@ final class GatewayAppModel {
         if let snap = snapshotCurrent("started") {
             await rollback.setRevertTarget(snap)
         }
+        refreshChildPID()
         await activity.record(category: .runtime, message: "Proxy started (admin 127.0.0.1:\(adminPort))")
         startSoakTimer()
     }
@@ -129,6 +168,7 @@ final class GatewayAppModel {
                 }
             case .running:
                 await rollback.recordHealthy()
+                refreshChildPID() // watchdog restarts change the PID
             default:
                 break
             }
@@ -181,6 +221,8 @@ final class GatewayAppModel {
 
     func stopRuntime() async {
         await runtime?.stop()
+        lastKnownChildPID = 0
+        gatewayChildPIDSnapshot = -1
         await activity.record(category: .runtime, message: "Proxy stopped")
     }
 

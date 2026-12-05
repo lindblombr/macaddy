@@ -30,6 +30,13 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 860, minHeight: 560)
+        .onAppear {
+            // Publish for the AppDelegate's signal-time child reaping
+            // (orphan bug fix, 2026-12-05).
+            AppDelegate.sharedModel = model
+            // LR-4/OC-2: resume the proxy automatically at launch.
+            Task { await model.autoStartIfNeeded() }
+        }
     }
 
     enum Panel: Hashable { case overview, listeners, tls, auth, activity, history, logs }
