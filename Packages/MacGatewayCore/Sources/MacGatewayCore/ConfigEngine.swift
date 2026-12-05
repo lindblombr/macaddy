@@ -37,7 +37,25 @@ public struct ConfigEngine: Sendable {
                     guard !route.upstreams.isEmpty else {
                         throw ConfigError.emptyUpstreams(vhostID: vhost.id, routeID: route.id)
                     }
-                    routes.append(contentsOf: try Self.renderRoute(route, vhostHosts: vhost.hosts))
+                    let rendered = try Self.renderRoute(route, vhostHosts: vhost.hosts)
+                    // M4: prepend the authenticator gate unless the route
+                    // explicitly opted out (RouteAuth.none). A nil route.auth
+                    // means "inherit" → gate it when auth is enabled.
+                    let optedOut = route.auth == RouteAuth.none
+                    if let auth = config.auth, auth.isEnabled, !optedOut {
+                        let gated = rendered.map { entry -> [String: Any] in
+                            var e = entry
+                            var handle = e["handle"] as? [[String: Any]] ?? []
+                            if handle.first?["handler"] as? String != "authenticator" {
+                                handle.insert(Self.authenticatorHandler(portalName: auth.portal.name), at: 0)
+                                e["handle"] = handle
+                            }
+                            return e
+                        }
+                        routes.append(contentsOf: gated)
+                    } else {
+                        routes.append(contentsOf: rendered)
+                    }
                 }
 
                 // M3: per-vhost TLS handling.
@@ -121,6 +139,14 @@ public struct ConfigEngine: Sendable {
             apps["tls"] = tlsApp
         }
 
+        // M4: caddy-security app block. Route gates were injected during the
+        // listener loop (see gatedRoutes); here we only add the app block.
+        if let auth = config.auth, auth.isEnabled {
+            if let securityApp = try Self.renderSecurityApp(auth) {
+                apps["security"] = securityApp
+            }
+        }
+
         let json: [String: Any] = [
             "admin": ["listen": "127.0.0.1:\(adminPort)"],
             "logging": ["logs": ["default": ["level": "INFO"]]],
@@ -150,7 +176,7 @@ public struct ConfigEngine: Sendable {
             throw ConfigError.acmeEmailMissing
         }
         let usesDNS01 = vhostTLS.forceDNS01 == true
-            || subjects.contains { $0.hasPrefix("*.") || $0.hasPrefix("*.") }
+            || subjects.contains { $0.hasPrefix("*") }
 
         var issuer: [String: Any] = ["module": "acme", "email": email]
         if acme.caURL != ACMEConfig.letsEncryptProduction {
@@ -188,6 +214,119 @@ public struct ConfigEngine: Sendable {
 
         // One policy per subject set (Caddy groups by subjects).
         policies.append(["subjects": subjects, "issuers": [issuer]])
+    }
+
+    // MARK: - M4: caddy-security app block (SPEC §4.4)
+    //
+    // All shapes probe-verified against the pinned binary 2026-12-05 via
+    // `caddy adapt` of caddy-security Caddyfiles + `caddy validate`.
+
+    /// Render the apps.security.config block from AuthSettings.
+    /// Returns nil when auth is not configured.
+    static func renderSecurityApp(_ auth: AuthSettings) throws -> [String: Any]? {
+        guard auth.isEnabled else { return nil }
+
+        // Guards (A-1..A-7): fail before Caddy's cryptic provision errors.
+        guard !auth.portal.providerNames.isEmpty else {
+            throw ConfigError.authPortalHasNoProviders
+        }
+        for name in auth.portal.providerNames {
+            guard auth.providers.contains(where: { $0.name == name }) else {
+                throw ConfigError.authProviderMissing(name)
+            }
+        }
+        for provider in auth.providers {
+            switch provider.driver {
+            case .google:
+                break // driver presets endpoints
+            case .generic:
+                guard let meta = provider.metadataURL, !meta.isEmpty else {
+                    throw ConfigError.authGenericNeedsMetadata(provider.name)
+                }
+            }
+            guard !provider.clientID.isEmpty, !provider.clientSecret.isEmpty else {
+                throw ConfigError.authProviderCredentialsMissing(provider.name)
+            }
+        }
+
+        // identity_providers[]
+        let providersJSON: [[String: Any]] = auth.providers.map { p in
+            var params: [String: Any] = [
+                "realm": p.realm ?? p.name,
+                "driver": p.driver.rawValue,
+                "client_id": p.clientID,
+                "client_secret": p.clientSecret,
+                "response_type": ["code"],
+                "scopes": p.scopes.isEmpty ? ["openid", "email", "profile"] : p.scopes,
+                "required_token_fields": ["access_token", "id_token"],
+                "identity_token_field_name": "id_token",
+            ]
+            if p.driver == .generic {
+                params["metadata_url"] = p.metadataURL
+            }
+            return ["name": p.name, "kind": "oauth", "params": params]
+        }
+
+        // authentication_portals[] — crypto key required by the plugin;
+        // auto-generate a stable one if the user hasn't set it (SPEC A-4:
+        // signing key persistence is a Keychain follow-up; M4 keeps it in the
+        // model and flags the gap).
+        var cryptoRaw: [String] = []
+        if let key = auth.portal.signingKeyBase64, !key.isEmpty {
+            cryptoRaw.append("crypto key sign-verify \(key)")
+        }
+        var keyStore: [String: Any] = [
+            "token_lifetime": auth.portal.tokenLifetimeSeconds,
+            "auto_generate_tag": "default",
+            "auto_generate_algo": "ES512",
+        ]
+        if !cryptoRaw.isEmpty {
+            keyStore["raw_key_configs"] = cryptoRaw
+        }
+        let portalJSON: [[String: Any]] = [[
+            "name": auth.portal.name,
+            "ui": [:],
+            "identity_providers": auth.portal.providerNames,
+            "crypto_key_store_config": keyStore,
+            "api": ["profile_enabled": true],
+        ]]
+
+        // authorization_policies[]
+        var rules: [[String: Any]] = []
+        if let role = auth.policy.requiredRole, !role.isEmpty {
+            rules.append(["conditions": ["match roles \(role)"], "action": "allow log debug"])
+        } else {
+            // Any authenticated user: the portal's default user role.
+            rules.append(["conditions": ["match roles authp/user"], "action": "allow log debug"])
+        }
+        var policyJSON: [String: Any] = [
+            "name": auth.policy.name,
+            "auth_url_path": auth.policy.authURLPath,
+            "auth_redirect_query_param": "redirect_url",
+            "auth_redirect_status_code": 302,
+            "access_list_rules": rules,
+            "allowed_token_sources": ["cookie", "header"],
+            "api_key_header_name": "X-Api-Key",
+            "auth_realm_header_name": "X-Auth-Realm",
+        ]
+        if !auth.policy.bypassPrefixes.isEmpty {
+            policyJSON["bypass_configs"] = auth.policy.bypassPrefixes.map {
+                ["match_type": "prefix", "uri": $0]
+            }
+        }
+
+        return ["config": [
+            "identity_providers": providersJSON,
+            "authentication_portals": portalJSON,
+            "authorization_policies": [policyJSON],
+        ]]
+    }
+
+    /// The route-level gate handler. NOTE: portal_name must reference the
+    /// PORTAL (not the policy) — probe-verified: the Caddyfile adapter wires
+    /// this wrong ("portal not found"); correct rendering validates.
+    static func authenticatorHandler(portalName: String) -> [String: Any] {
+        ["handler": "authenticator", "portal_name": portalName, "route_matcher": "*"]
     }
 
     /// Render one model route → 1 or 2 Caddy route entries.
@@ -415,6 +554,11 @@ public enum ConfigError: Error, LocalizedError, Equatable {
     case dnsProviderMissing
     case dnsTokenMissing(String)
     case missingManualCert
+    // M4 auth
+    case authPortalHasNoProviders
+    case authProviderMissing(String)
+    case authGenericNeedsMetadata(String)
+    case authProviderCredentialsMissing(String)
 
     public var errorDescription: String? {
         switch self {
@@ -436,6 +580,14 @@ public enum ConfigError: Error, LocalizedError, Equatable {
             return "DNS provider \(provider) is missing credentials. Add the token/keys in TLS settings."
         case .missingManualCert:
             return "Manual HTTPS listener requires a certificate and key file on its first virtual host."
+        case .authPortalHasNoProviders:
+            return "Authentication is enabled but the portal has no identity providers. Add one in Authentication settings."
+        case .authProviderMissing(let name):
+            return "The portal enables provider '\(name)' but no such provider is configured. Add it in Authentication settings."
+        case .authGenericNeedsMetadata(let name):
+            return "Provider '\(name)' uses the generic OIDC driver, which requires a discovery metadata URL (e.g. https://appleid.apple.com/.well-known/openid-configuration)."
+        case .authProviderCredentialsMissing(let name):
+            return "Provider '\(name)' is missing a client ID or client secret."
         }
     }
 }

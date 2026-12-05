@@ -1,0 +1,246 @@
+import Testing
+import Foundation
+@testable import MacGatewayCore
+
+@Suite("M4 render: caddy-security shapes")
+struct M4RenderTests {
+    let engine = ConfigEngine(binaryURL: URL(fileURLWithPath: "/usr/bin/true"))
+
+    func baseConfig(routeAuth: RouteAuth? = nil) -> GatewayConfig {
+        var route = Route(pathPrefix: "/*", upstreams: [Upstream(dial: "127.0.0.1:8000")])
+        route.auth = routeAuth
+        let auth = AuthSettings(
+            portal: AuthPortal(name: "gw-portal", providerNames: ["google"]),
+            policy: AuthPolicy(name: "gw-policy", authURLPath: "/login",
+                               bypassPrefixes: ["/healthz"]),
+            providers: [IdentityProvider.googlePreset(clientID: "gid", clientSecret: "***")]
+        )
+        return GatewayConfig(
+            listeners: [Listener(port: 8080, vhosts: [
+                VHost(hosts: ["gw.test"], routes: [route])
+            ])],
+            auth: auth)
+    }
+
+    func securityConfig(_ data: Data) throws -> [String: Any] {
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let apps = obj["apps"] as! [String: Any]
+        return (apps["security"] as! [String: Any])["config"] as! [String: Any]
+    }
+
+    func routes(_ data: Data) throws -> [[String: Any]] {
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let apps = obj["apps"] as! [String: Any]
+        let servers = (apps["http"] as! [String: Any])["servers"] as! [String: Any]
+        return (servers["srv0"] as! [String: Any])["routes"] as! [[String: Any]]
+    }
+
+    @Test("google provider renders oauth identity with driver google")
+    func googleProvider() throws {
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let sec = try securityConfig(data)
+        let providers = sec["identity_providers"] as! [[String: Any]]
+        #expect(providers.count == 1)
+        #expect(providers[0]["name"] as? String == "google")
+        #expect(providers[0]["kind"] as? String == "oauth")
+        let params = providers[0]["params"] as! [String: Any]
+        #expect(params["driver"] as? String == "google")
+        #expect(params["client_id"] as? String == "gid")
+        #expect(params["metadata_url"] == nil) // google driver presets it
+    }
+
+    @Test("apple preset renders generic driver with metadata_url")
+    func applePreset() throws {
+        var cfg = baseConfig()
+        cfg.auth?.providers = [.applePreset(clientID: "aid", clientSecret: "***")]
+        cfg.auth?.portal.providerNames = ["apple"]
+        let data = try engine.render(cfg, adminPort: 19090)
+        let sec = try securityConfig(data)
+        let params = ((sec["identity_providers"] as! [[String: Any]])[0]["params"]) as! [String: Any]
+        #expect(params["driver"] as? String == "generic")
+        #expect(params["metadata_url"] as? String == "https://appleid.apple.com/.well-known/openid-configuration")
+    }
+
+    @Test("portal renders with provider wiring + token lifetime")
+    func portal() throws {
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let sec = try securityConfig(data)
+        let portals = sec["authentication_portals"] as! [[String: Any]]
+        #expect(portals.count == 1)
+        #expect(portals[0]["name"] as? String == "gw-portal")
+        #expect(portals[0]["identity_providers"] as? [String] == ["google"])
+        let store = portals[0]["crypto_key_store_config"] as! [String: Any]
+        #expect(store["token_lifetime"] as? Int == 900)
+        #expect(store["auto_generate_algo"] as? String == "ES512")
+    }
+
+    @Test("policy renders acl rules + bypass + token sources")
+    func policy() throws {
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let sec = try securityConfig(data)
+        let policies = sec["authorization_policies"] as! [[String: Any]]
+        #expect(policies.count == 1)
+        #expect(policies[0]["auth_url_path"] as? String == "/login")
+        #expect(policies[0]["allowed_token_sources"] as? [String] == ["cookie", "header"])
+        let bypass = policies[0]["bypass_configs"] as! [[String: Any]]
+        #expect(bypass[0]["match_type"] as? String == "prefix")
+        #expect(bypass[0]["uri"] as? String == "/healthz")
+        let rules = policies[0]["access_list_rules"] as! [[String: Any]]
+        #expect((rules[0]["conditions"] as? [String])?.first == "match roles authp/user")
+    }
+
+    @Test("requiredRole renders role condition")
+    func requiredRole() throws {
+        var cfg = baseConfig()
+        cfg.auth?.policy.requiredRole = "authp/admin"
+        let data = try engine.render(cfg, adminPort: 19090)
+        let sec = try securityConfig(data)
+        let rules = ((sec["authorization_policies"] as! [[String: Any]])[0]["access_list_rules"]) as! [[String: Any]]
+        #expect((rules[0]["conditions"] as? [String])?.first == "match roles authp/admin")
+    }
+
+    @Test("route gets authenticator gate referencing the PORTAL name")
+    func routeGate() throws {
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let rs = try routes(data)
+        let handle = rs[0]["handle"] as! [[String: Any]]
+        #expect(handle.first?["handler"] as? String == "authenticator")
+        // CRITICAL: portal_name = portal, not policy (adapter bug we avoid).
+        #expect(handle.first?["portal_name"] as? String == "gw-portal")
+    }
+
+    @Test("route.auth = .none opts the route out of the gate")
+    func routeOptOut() throws {
+        // Explicit RouteAuth.none — a bare .none would resolve to Optional.none.
+        let data = try engine.render(baseConfig(routeAuth: RouteAuth.none), adminPort: 19090)
+        let rs = try routes(data)
+        let handle = rs[0]["handle"] as! [[String: Any]]
+        #expect(handle.first?["handler"] as? String != "authenticator")
+    }
+
+    @Test("no auth configured → no security app, no gates (back-compat)")
+    func noAuth() throws {
+        let cfg = GatewayConfig(listeners: [Listener(port: 8080, vhosts: [
+            VHost(hosts: ["x.test"], routes: [Route(upstreams: [Upstream(dial: "127.0.0.1:8000")])])
+        ])])
+        let data = try engine.render(cfg, adminPort: 19090)
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        #expect((obj["apps"] as! [String: Any])["security"] == nil)
+        let rs = try routes(data)
+        let handle = rs[0]["handle"] as! [[String: Any]]
+        #expect(handle.first?["handler"] as? String == "reverse_proxy")
+    }
+
+    // MARK: - Guards
+
+    @Test("portal with no providers throws")
+    func noProviders() {
+        var cfg = baseConfig()
+        cfg.auth?.portal.providerNames = []
+        #expect(throws: ConfigError.authPortalHasNoProviders) {
+            try engine.render(cfg, adminPort: 19090)
+        }
+    }
+
+    @Test("portal enabling a missing provider throws")
+    func missingProvider() {
+        var cfg = baseConfig()
+        cfg.auth?.portal.providerNames = ["ghost"]
+        #expect(throws: ConfigError.authProviderMissing("ghost")) {
+            try engine.render(cfg, adminPort: 19090)
+        }
+    }
+
+    @Test("generic driver without metadata_url throws")
+    func genericNoMetadata() {
+        var cfg = baseConfig()
+        cfg.auth?.providers = [IdentityProvider(name: "g", driver: .generic, clientID: "i", clientSecret: "***")]
+        cfg.auth?.portal.providerNames = ["g"]
+        #expect(throws: ConfigError.authGenericNeedsMetadata("g")) {
+            try engine.render(cfg, adminPort: 19090)
+        }
+    }
+
+    @Test("missing client credentials throws")
+    func missingCreds() {
+        var cfg = baseConfig()
+        cfg.auth?.providers = [IdentityProvider(name: "google", driver: .google, clientID: "", clientSecret: "")]
+        #expect(throws: ConfigError.authProviderCredentialsMissing("google")) {
+            try engine.render(cfg, adminPort: 19090)
+        }
+    }
+
+    @Test("M3-era persisted JSON (no auth key) still decodes")
+    func backCompat() throws {
+        let json = """
+        {"listeners":[{"id":"\(UUID().uuidString)","port":8080,"vhosts":[{"id":"\(UUID().uuidString)","hosts":["localhost"],"routes":[{"id":"\(UUID().uuidString)","pathPrefix":"/*","upstreams":[{"id":"\(UUID().uuidString)","dial":"127.0.0.1:8000"}]}]}]}]}
+        """
+        let decoded = try JSONDecoder().decode(GatewayConfig.self, from: Data(json.utf8))
+        #expect(decoded.auth == nil)
+        let data = try engine.render(decoded, adminPort: 19090)
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        #expect((obj["apps"] as! [String: Any])["security"] == nil)
+    }
+}
+
+@Suite("M4 validate against real Caddy binary")
+struct M4ValidateIT {
+    static var binaryURL: URL? {
+        let p = "/Users/blindblom/work/mac-gateway/dist/caddy-v2.11.9-darwin-arm64"
+        return FileManager.default.isExecutableFile(atPath: p) ? URL(fileURLWithPath: p) : nil
+    }
+
+    /// The full auth chain (google + apple providers, portal, policy, route
+    /// gate) must validate against the real binary. validate provisions
+    /// modules but does NOT contact IdPs (probe-verified), so this is safe
+    /// and offline.
+    @Test("full auth config validates")
+    func fullAuthValidates() async throws {
+        guard let binary = Self.binaryURL else { Issue.record("SKIP"); return }
+        let engine = ConfigEngine(binaryURL: binary)
+        var route = Route(pathPrefix: "/api/*", upstreams: [Upstream(dial: "127.0.0.1:8000")])
+        route.auth = .portal
+        let cfg = GatewayConfig(
+            listeners: [Listener(port: 8080, vhosts: [
+                VHost(hosts: ["gw.test"], routes: [route])
+            ])],
+            auth: AuthSettings(
+                portal: AuthPortal(name: "gw-portal", providerNames: ["google", "apple"],
+                                   tokenLifetimeSeconds: 1800),
+                policy: AuthPolicy(name: "gw-policy", authURLPath: "/login",
+                                   bypassPrefixes: ["/healthz"]),
+                providers: [
+                    .googlePreset(clientID: "gid.apps.googleusercontent.com", clientSecret: "***"),
+                    .applePreset(clientID: "com.example.apple", clientSecret: "***"),
+                ]))
+        let data = try engine.render(cfg, adminPort: 19090)
+        let outcome = try await engine.validate(data)
+        if !outcome.valid {
+            Issue.record("auth config rejected: \(outcome.errors.joined(separator: "; "))")
+        }
+        #expect(outcome.valid)
+    }
+
+    @Test("opt-out route still validates with auth enabled")
+    func optOutValidates() async throws {
+        guard let binary = Self.binaryURL else { Issue.record("SKIP"); return }
+        let engine = ConfigEngine(binaryURL: binary)
+        var publicRoute = Route(pathPrefix: "/public/*", upstreams: [Upstream(dial: "127.0.0.1:8000")])
+        publicRoute.auth = .none
+        var privateRoute = Route(pathPrefix: "/private/*", upstreams: [Upstream(dial: "127.0.0.1:8001")])
+        privateRoute.auth = .portal
+        let cfg = GatewayConfig(
+            listeners: [Listener(port: 8080, vhosts: [
+                VHost(hosts: ["gw.test"], routes: [publicRoute, privateRoute])
+            ])],
+            auth: AuthSettings(
+                portal: AuthPortal(name: "gw-portal", providerNames: ["google"]),
+                providers: [.googlePreset(clientID: "gid", clientSecret: "***")]))
+        let data = try engine.render(cfg, adminPort: 19090)
+        let outcome = try await engine.validate(data)
+        if !outcome.valid {
+            Issue.record("mixed auth config rejected: \(outcome.errors.joined(separator: "; "))")
+        }
+        #expect(outcome.valid)
+    }
+}

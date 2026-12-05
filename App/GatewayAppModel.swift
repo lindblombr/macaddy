@@ -320,6 +320,85 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
+    // MARK: - M4 authentication settings (SPEC §4.4)
+
+    /// Ensure an auth settings object exists (called when the user opens the
+    /// Authentication panel). Does NOT enable auth — isEnabled stays false
+    /// until providers + portal wiring exist.
+    func ensureAuthSettings() {
+        if config.auth == nil {
+            config.auth = AuthSettings()
+        }
+    }
+
+    func addAuthProvider(_ provider: IdentityProvider) {
+        var auth = config.auth ?? AuthSettings()
+        // Avoid duplicate names.
+        auth.providers.removeAll { $0.name == provider.name }
+        auth.providers.append(provider)
+        // Auto-enable on the portal for one-click feel.
+        if !auth.portal.providerNames.contains(provider.name) {
+            auth.portal.providerNames.append(provider.name)
+        }
+        config.auth = auth
+        Task { await applyConfig() }
+    }
+
+    func removeAuthProvider(_ id: UUID) {
+        guard var auth = config.auth else { return }
+        let removed = auth.providers.first { $0.id == id }
+        auth.providers.removeAll { $0.id == id }
+        if let removed {
+            auth.portal.providerNames.removeAll { $0 == removed.name }
+        }
+        config.auth = auth
+        Task { await applyConfig() }
+    }
+
+    func togglePortalProvider(_ name: String, enabled: Bool) {
+        guard var auth = config.auth else { return }
+        if enabled {
+            if !auth.portal.providerNames.contains(name) {
+                auth.portal.providerNames.append(name)
+            }
+        } else {
+            auth.portal.providerNames.removeAll { $0 == name }
+        }
+        config.auth = auth
+        Task { await applyConfig() }
+    }
+
+    func updateTokenLifetime(_ seconds: Int) {
+        guard var auth = config.auth else { return }
+        auth.portal.tokenLifetimeSeconds = max(60, seconds)
+        config.auth = auth
+        Task { await applyConfig() }
+    }
+
+    func updateAuthURLPath(_ path: String) {
+        guard var auth = config.auth else { return }
+        auth.policy.authURLPath = path.isEmpty ? "/login" : path
+        config.auth = auth
+        Task { await applyConfig() }
+    }
+
+    func updateRequiredRole(_ role: String?) {
+        guard var auth = config.auth else { return }
+        auth.policy.requiredRole = role
+        config.auth = auth
+        Task { await applyConfig() }
+    }
+
+    /// Per-route auth gate toggle (SPEC A-3). nil = inherit (gated when auth
+    /// enabled); .none = opt out; .portal/.api = gated.
+    func setRouteAuth(_ routeAuth: RouteAuth?, in listenerID: UUID, vhostID: UUID, routeID: UUID) {
+        guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }),
+              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }),
+              let ri = config.listeners[li].vhosts[vi].routes.firstIndex(where: { $0.id == routeID }) else { return }
+        config.listeners[li].vhosts[vi].routes[ri].auth = routeAuth
+        Task { await applyConfig() }
+    }
+
     // MARK: - History (CF-5)
 
     /// Config history snapshots, newest first, with metadata.

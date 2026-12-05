@@ -29,6 +29,29 @@ struct RouteFeaturesView: View {
     @State private var ipCIDR = ""
     @State private var loaded = false
 
+    /// Tri-state route auth picker (nil=inherit, .none=public, .portal=gated).
+    enum AuthChoice: Hashable { case inherit, none, portal }
+
+    private var authSelection: Binding<AuthChoice> {
+        Binding(
+            get: {
+                switch route.auth {
+                case Optional<RouteAuth>.none: return .inherit
+                case .some(.none): return .none
+                case .some(.portal), .some(.api): return .portal
+                }
+            },
+            set: { choice in
+                let value: RouteAuth?
+                switch choice {
+                case .inherit: value = nil
+                case .none: value = RouteAuth.none
+                case .portal: value = .portal
+                }
+                model.setRouteAuth(value, in: listenerID, vhostID: vhostID, routeID: route.id)
+            })
+    }
+
     var body: some View {
         Form {
             Section("Path rewrite") {
@@ -75,6 +98,17 @@ struct RouteFeaturesView: View {
             }
             Section("Misc") {
                 Toggle("Compression (gzip/zstd)", isOn: $compression)
+            }
+            Section("Authentication") {
+                Picker("Require login", selection: authSelection) {
+                    Text("Inherit (gated when auth enabled)").tag(AuthChoice.inherit)
+                    Text("No login (public)").tag(AuthChoice.none)
+                    Text("Login required").tag(AuthChoice.portal)
+                }
+                .pickerStyle(.radioGroup)
+                Text("Applies to this route only. Bypass paths in the Authentication panel skip the gate entirely.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("IP filter") {
                 Picker("Mode", selection: $ipMode) {

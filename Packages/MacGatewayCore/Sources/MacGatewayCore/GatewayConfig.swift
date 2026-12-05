@@ -9,21 +9,25 @@ public struct GatewayConfig: Codable, Sendable, Equatable {
     public var acme: ACMEConfig?
     /// M3: DNS provider credentials for DNS-01 (SPEC TLS-2; reused by DDNS in M6).
     public var dnsProvider: DNSProviderConfig?
+    /// M4: authentication settings (SPEC §4.4). Nil = no auth (M1-M3 behavior).
+    public var auth: AuthSettings?
 
     public init(listeners: [Listener] = [], acme: ACMEConfig? = nil,
-                dnsProvider: DNSProviderConfig? = nil) {
+                dnsProvider: DNSProviderConfig? = nil, auth: AuthSettings? = nil) {
         self.listeners = listeners
         self.acme = acme
         self.dnsProvider = dnsProvider
+        self.auth = auth
     }
 
-    private enum CodingKeys: String, CodingKey { case listeners, acme, dnsProvider }
+    private enum CodingKeys: String, CodingKey { case listeners, acme, dnsProvider, auth }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         listeners = try c.decodeIfPresent([Listener].self, forKey: .listeners) ?? []
         acme = try c.decodeIfPresent(ACMEConfig.self, forKey: .acme)
         dnsProvider = try c.decodeIfPresent(DNSProviderConfig.self, forKey: .dnsProvider)
+        auth = try c.decodeIfPresent(AuthSettings.self, forKey: .auth)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -31,6 +35,7 @@ public struct GatewayConfig: Codable, Sendable, Equatable {
         try c.encode(listeners, forKey: .listeners)
         try c.encodeIfPresent(acme, forKey: .acme)
         try c.encodeIfPresent(dnsProvider, forKey: .dnsProvider)
+        try c.encodeIfPresent(auth, forKey: .auth)
     }
 
     /// Default model for one-click enablement (OC-1): one plain-HTTP listener
@@ -147,6 +152,9 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     public var ipFilter: IPFilter?
     /// gzip/zstd response compression (encode handler).
     public var compression: Bool?
+    /// M4: auth requirement for this route (SPEC A-3). Nil = inherit gateway
+    /// default (.none when no auth configured).
+    public var auth: RouteAuth?
 
     public init(id: UUID = UUID(), pathPrefix: String = "/*", upstreams: [Upstream] = []) {
         self.id = id
@@ -155,7 +163,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression
+        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression, auth
     }
 
     public init(from decoder: Decoder) throws {
@@ -169,6 +177,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         healthCheck = try c.decodeIfPresent(HealthCheckConfig.self, forKey: .healthCheck)
         ipFilter = try c.decodeIfPresent(IPFilter.self, forKey: .ipFilter)
         compression = try c.decodeIfPresent(Bool.self, forKey: .compression)
+        auth = try c.decodeIfPresent(RouteAuth.self, forKey: .auth)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -182,6 +191,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(healthCheck, forKey: .healthCheck)
         try c.encodeIfPresent(ipFilter, forKey: .ipFilter)
         try c.encodeIfPresent(compression, forKey: .compression)
+        try c.encodeIfPresent(auth, forKey: .auth)
     }
 }
 
