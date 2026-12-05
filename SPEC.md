@@ -241,8 +241,8 @@ Implementation: via the `caddy-security` plugin compiled into the shipped binary
 
 | M | Scope | Exit criteria |
 |---|---|---|
-| M0 | Repo skeleton, Xcode project, CI, xcaddy build pipeline publishing verified artifacts | CI produces signed+checksummed Caddy artifact |
-| M1 | Runtime manager + one-click enablement (OC-1/2), basic listeners + one vhost, logs tail | "Install → Enable → serve localhost app over HTTP" demo |
+| M0 | Repo skeleton, Xcode project, CI, xcaddy build pipeline publishing verified artifacts | CI produces signed+checksummed Caddy artifact — **DONE 2026-12-05** (local pipeline; CI deferral per §12.5) |
+| M1 | Runtime manager + one-click enablement (OC-1/2), basic listeners + one vhost, logs tail | "Install → Enable → serve localhost app over HTTP" demo — **DONE 2026-12-05**: supervised runtime actor (backoff watchdog, health probe), ConfigEngine validate-before-apply, verified installer (SHA-256+minisign, fails closed), SwiftUI Overview/Listeners/Logs UI; 16/16 tests incl. full-chain integration against the real binary |
 | M2 | Full config engine: VH-1..VH-9, CF-1..CF-6, validation UI | Route/rewrite/LB matrix passing integration tests |
 | M3 | TLS: ACME auto + staging, cert UI, TLS-5 onboarding | LE staging issuance + renewal observed |
 | M4 | Auth: caddy-security integration, Google/Apple/generic OIDC, per-route policies | Mock-provider login gate on a route |
