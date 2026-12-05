@@ -746,32 +746,46 @@ final class GatewayAppModel {
         let host = String(parts[0])
         
         return await withCheckedContinuation { continuation in
-            let state = OSAllocatedUnfairLock(initialState: false)
+            // Single check-and-set guard: NWConnection's state handler fires
+            // MULTIPLE times (.ready → .cancelled after our cancel, .failed,
+            // plus the timeout Task racing either). withCheckedContinuation
+            // traps on a second resume — that was the Doctor UI crash
+            // (EXC_BREAKPOINT in CheckedContinuation.resume, 2026-12-05).
+            // Every resume path goes through finish(), which resumes at most
+            // once.
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            @Sendable func finish(_ value: Bool) {
+                let shouldResume = resumed.withLock { done -> Bool in
+                    if done { return false }
+                    done = true
+                    return true
+                }
+                if shouldResume {
+                    continuation.resume(returning: value)
+                }
+            }
+
             let conn = NWConnection(host: NWEndpoint.Host(host),
                                     port: NWEndpoint.Port(integerLiteral: UInt16(clamping: port)),
                                     using: .tcp)
             conn.stateUpdateHandler = { newState in
                 switch newState {
                 case .ready:
-                    state.withLock { $0 = true }
+                    finish(true)
                     conn.cancel()
-                    continuation.resume(returning: true)
                 case .failed, .cancelled:
-                    if !state.withLock({ $0 }) {
-                        continuation.resume(returning: false)
-                    }
+                    finish(false)
                 default:
                     break
                 }
             }
             conn.start(queue: .global())
-            // Timeout guard.
+            // Timeout guard. Harmless if it fires after a resume: finish()
+            // is a no-op then.
             Task {
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                if !state.withLock({ $0 }) {
-                    conn.cancel()
-                    continuation.resume(returning: false)
-                }
+                conn.cancel()
+                finish(false)
             }
         }
     }
