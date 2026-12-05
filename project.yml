@@ -9,12 +9,18 @@ settings:
     SWIFT_VERSION: "6.0"
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
+packages:
+  MacGatewayCore:
+    path: Packages/MacGatewayCore
 targets:
   MacGateway:
     type: application
     platform: macOS
     sources:
       - App
+    dependencies:
+      - package: MacGatewayCore
+        product: MacGatewayCore
     info:
       path: App/Info.plist
       properties:
@@ -24,3 +30,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mac-gateway.app
+schemes:
+  MacGateway:
+    build:
+      targets:
+        MacGateway: all
+    run:
+      config: Debug

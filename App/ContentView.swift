@@ -1,24 +1,28 @@
 import SwiftUI
+import MacGatewayCore
 
-/// M0 skeleton placeholder. The real Overview surface (runtime status,
-/// health, doctor checks) lands in M1 — see SPEC.md §11.
+/// Root window: sidebar navigation per SPEC §8 (M1 subset).
 struct ContentView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("mac-gateway")
-                .font(.largeTitle.bold())
-            Text("M0 skeleton — runtime lifecycle UI lands in M1.")
-                .foregroundStyle(.secondary)
-            Divider()
-            Label("Runtime artifacts are built and verified via 'make runtime' / 'make verify'.",
-                  systemImage: "shippingbox")
-                .font(.callout)
-        }
-        .padding(24)
-        .frame(minWidth: 480, minHeight: 320)
-    }
-}
+    @State private var model = GatewayAppModel()
+    @State private var panel: Panel? = .overview
 
-#Preview {
-    ContentView()
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $panel) {
+                Label("Overview", systemImage: "gauge.with.dots.needle.67percent").tag(Panel.overview)
+                Label("Listeners & Routes", systemImage: "network").tag(Panel.listeners)
+                Label("Logs", systemImage: "text.alignleft").tag(Panel.logs)
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 190)
+        } detail: {
+            switch panel {
+            case .overview, .none: OverviewView(model: model)
+            case .listeners: ListenersView(model: model)
+            case .logs: LogsView(model: model)
+            }
+        }
+        .frame(minWidth: 860, minHeight: 560)
+    }
+
+    enum Panel: Hashable { case overview, listeners, logs }
 }

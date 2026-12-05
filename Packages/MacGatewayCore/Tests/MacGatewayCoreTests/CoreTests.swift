@@ -1,0 +1,216 @@
+import Testing
+import Foundation
+@testable import MacGatewayCore
+
+@Suite("ConfigEngine render")
+struct ConfigEngineRenderTests {
+    let engine = ConfigEngine(binaryURL: URL(fileURLWithPath: "/usr/bin/true"))
+
+    @Test("starter model renders with expected structure")
+    func starterRender() throws {
+        let config = GatewayConfig.starterModel
+        let data = try engine.render(config, adminPort: 19090)
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+
+        let admin = obj["admin"] as! [String: Any]
+        #expect(admin["listen"] as? String == "127.0.0.1:19090")
+
+        let apps = obj["apps"] as! [String: Any]
+        let http = apps["http"] as! [String: Any]
+        let servers = http["servers"] as! [String: Any]
+        let srv = servers["srv0"] as! [String: Any]
+        #expect(srv["listen"] as? [String] == [":8080"])
+
+        let routes = srv["routes"] as! [[String: Any]]
+        #expect(routes.count == 1)
+        let match = routes[0]["match"] as! [[String: Any]]
+        #expect(match[0]["host"] as? [String] == ["localhost"])
+        #expect(match[1]["path"] as? [String] == ["/*"])
+        let handle = routes[0]["handle"] as! [[String: Any]]
+        #expect(handle[0]["handler"] as? String == "reverse_proxy")
+        let ups = handle[0]["upstreams"] as! [[String: Any]]
+        #expect(ups[0]["dial"] as? String == "127.0.0.1:8000")
+    }
+
+    @Test("render is deterministic (stable snapshots)")
+    func deterministic() throws {
+        let config = GatewayConfig.starterModel
+        let a = try engine.render(config, adminPort: 19090)
+        let b = try engine.render(config, adminPort: 19090)
+        #expect(a == b)
+    }
+
+    @Test("invalid listener port throws")
+    func badPort() {
+        let config = GatewayConfig(listeners: [Listener(port: 0)])
+        #expect(throws: ConfigError.self) {
+            try engine.render(config, adminPort: 19090)
+        }
+    }
+
+    @Test("route with no upstreams throws")
+    func emptyUpstreams() {
+        let config = GatewayConfig(listeners: [
+            Listener(port: 8080, vhosts: [VHost(hosts: ["x"], routes: [Route(pathPrefix: "/*", upstreams: [])])])
+        ])
+        #expect(throws: ConfigError.self) {
+            try engine.render(config, adminPort: 19090)
+        }
+    }
+
+    @Test("listener with no routes throws")
+    func noRoutes() {
+        let config = GatewayConfig(listeners: [Listener(port: 8080, vhosts: [])])
+        #expect(throws: ConfigError.self) {
+            try engine.render(config, adminPort: 19090)
+        }
+    }
+}
+
+@Suite("ConfigEngine validation against real binary")
+struct ConfigEngineValidateTests {
+    /// Uses the locally built pinned artifact; skipped when absent (CI
+    /// without the runtime build).
+    static var binaryURL: URL? {
+        let candidates = [
+            "/Users/blindblom/work/mac-gateway/dist/caddy-v2.11.9-darwin-arm64",
+        ]
+        for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
+            return URL(fileURLWithPath: c)
+        }
+        return nil
+    }
+
+    @Test("valid config passes dry-run validation")
+    func validPasses() async throws {
+        guard let binary = Self.binaryURL else {
+            Issue.record("SKIP: no local caddy artifact")
+            return
+        }
+        let engine = ConfigEngine(binaryURL: binary)
+        let data = try engine.render(.starterModel, adminPort: 19091)
+        let outcome = try await engine.validate(data)
+        #expect(outcome.valid)
+        #expect(outcome.errors.isEmpty)
+    }
+
+    @Test("invalid config fails dry-run with parsed errors")
+    func invalidFails() async throws {
+        guard let binary = Self.binaryURL else {
+            Issue.record("SKIP: no local caddy artifact")
+            return
+        }
+        let engine = ConfigEngine(binaryURL: binary)
+        // Port 99999 is out of range — verified in probe to produce a
+        // structured JSON error on stderr.
+        let bad: [String: Any] = [
+            "admin": ["listen": "127.0.0.1:19092"],
+            "apps": ["http": ["servers": ["x": ["listen": [":99999"], "routes": []]]]]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: bad)
+        let outcome = try await engine.validate(data)
+        #expect(!outcome.valid)
+        #expect(!outcome.errors.isEmpty)
+        #expect(outcome.errors.joined(separator: " ").contains("99999"))
+    }
+
+    @Test("unknown handler fails dry-run")
+    func unknownHandler() async throws {
+        guard let binary = Self.binaryURL else {
+            Issue.record("SKIP: no local caddy artifact")
+            return
+        }
+        let engine = ConfigEngine(binaryURL: binary)
+        let bad: [String: Any] = [
+            "admin": ["listen": "127.0.0.1:19093"],
+            "apps": ["http": ["servers": ["y": ["listen": [":18081"],
+                     "routes": [["handle": [["handler": "nonexistent_handler"]]]]]]]]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: bad)
+        let outcome = try await engine.validate(data)
+        #expect(!outcome.valid)
+        #expect(outcome.errors.joined(separator: " ").contains("nonexistent_handler"))
+    }
+}
+
+@Suite("LogLine parsing")
+struct LogLineTests {
+    @Test("caddy json line parses")
+    func jsonLine() {
+        let line = #"{"level":"info","ts":1796489496.4,"msg":"using config from file","file":"/x.json"}"#
+        let parsed = LogLine.parse(line)
+        #expect(parsed.level == "info")
+        #expect(parsed.message == "using config from file")
+        #expect(!parsed.raw)
+        #expect(parsed.timestamp != nil)
+    }
+
+    @Test("non-json line becomes raw record")
+    func rawLine() {
+        let parsed = LogLine.parse("panic: something went wrong")
+        #expect(parsed.raw)
+        #expect(parsed.message == "panic: something went wrong")
+    }
+}
+
+@Suite("GatewayStore round-trip")
+struct GatewayStoreTests {
+    func tempPaths() -> GatewayPaths {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mg-test-\(UUID().uuidString)")
+        return GatewayPaths(root: dir)
+    }
+
+    @Test("model save/load round-trip preserves equality")
+    func roundTrip() throws {
+        let paths = tempPaths()
+        let store = GatewayStore(paths: paths)
+        let original = GatewayConfig(listeners: [
+            Listener(port: 8443, vhosts: [VHost(hosts: ["a.test", "*.b.test"], routes: [
+                Route(pathPrefix: "/api/*", upstreams: [Upstream(dial: "10.0.0.5:9000")])
+            ])])
+        ])
+        try store.saveModel(original)
+        let loaded = try store.loadModel()
+        #expect(loaded == original)
+    }
+
+    @Test("seedStarterModelIfNeeded seeds once")
+    func seedOnce() throws {
+        let paths = tempPaths()
+        let store = GatewayStore(paths: paths)
+        let first = try store.seedStarterModelIfNeeded()
+        // UUIDs are fresh per call; compare structure, not identity.
+        #expect(first.listeners.count == 1)
+        #expect(first.listeners[0].port == 8080)
+        #expect(first.listeners[0].vhosts[0].routes[0].upstreams[0].dial == "127.0.0.1:8000")
+        // Mutate on disk; seeding must not overwrite.
+        var mutated = first
+        mutated.listeners[0].port = 1234
+        try store.saveModel(mutated)
+        let second = try store.seedStarterModelIfNeeded()
+        #expect(second.listeners[0].port == 1234)
+    }
+
+    @Test("history snapshot + listing")
+    func history() throws {
+        let paths = tempPaths()
+        let store = GatewayStore(paths: paths)
+        try store.snapshotConfig(Data("{}".utf8), summary: "first")
+        try store.snapshotConfig(Data("{\"a\":1}".utf8), summary: "second")
+        let entries = try store.historyEntries()
+        #expect(entries.count == 2)
+        #expect(Set(entries.map { $0.meta.summary }) == ["first", "second"])
+    }
+
+    @Test("settings defaults and persistence")
+    func settings() throws {
+        let paths = tempPaths()
+        let store = GatewayStore(paths: paths)
+        #expect(try store.loadSettingsOrDefault() == .default)
+        var s = GatewayStore.Settings.default
+        s.autoUpdateRuntime = true
+        try store.saveSettings(s)
+        #expect(try store.loadSettings() == s)
+    }
+}
