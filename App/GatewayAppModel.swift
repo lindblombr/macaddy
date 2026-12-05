@@ -31,6 +31,8 @@ final class GatewayAppModel {
     let paths: GatewayPaths
     let store: GatewayStore
     let installer: RuntimeInstaller
+    /// A-7: keychain-backed secret store (DNS tokens, OAuth client secrets).
+    let secrets: any SecretStore
     /// Local admin port for the Caddy API (localhost-only, SPEC §3).
     let adminPort = 19090
 
@@ -87,7 +89,7 @@ final class GatewayAppModel {
         guard let ddns = config.ddns, ddns.enabled,
               let provider = config.dnsProvider,
               !ddns.hostname.isEmpty else { return }
-        let coordinator = DDNSCoordinator(config: ddns, provider: provider)
+        let coordinator = DDNSCoordinator(config: ddns, provider: provider, secrets: secrets)
         let interval = max(30, ddns.pollIntervalSeconds)
         ddnsTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -139,13 +141,69 @@ final class GatewayAppModel {
         }
     }
 
-    init(paths: GatewayPaths = .live) {
+    init(paths: GatewayPaths = .live, secrets: (any SecretStore)? = nil) {
         self.paths = paths
         self.store = GatewayStore(paths: paths)
         self.installer = RuntimeInstaller(paths: paths)
-        self.engine = ConfigEngine(binaryURL: paths.caddyBinary)
+        // A-7: secrets live in the login keychain; the model carries refs.
+        // Injection point for tests/previews (InMemorySecretStore).
+        let secretStore = secrets ?? KeychainSecretStore()
+        self.secrets = secretStore
+        self.engine = ConfigEngine(binaryURL: paths.caddyBinary, secrets: secretStore)
         self.updater = RuntimeUpdater(paths: paths)
         self.config = (try? store.seedStarterModelIfNeeded()) ?? .starterModel
+        migrateLegacySecretsIfNeeded()
+    }
+
+    // MARK: - A-7: secrets migration (inline JSON → keychain)
+
+    private func migrateLegacySecretsIfNeeded() {
+        var migrated = false
+        var provider = config.dnsProvider
+        if var p = provider, p.tokenKeyRef == nil, !p.token.isEmpty {
+            let key = "dns.\(p.kind.rawValue).token"
+            try? secrets.set(p.token, forKey: key)
+            p.token = ""
+            p.tokenKeyRef = key
+            provider = p
+            migrated = true
+        }
+        if var p = provider, p.secretAccessKeyRef == nil,
+           let sk = p.secretAccessKey, !sk.isEmpty {
+            let key = "dns.\(p.kind.rawValue).secret_access_key"
+            try? secrets.set(sk, forKey: key)
+            p.secretAccessKey = nil
+            p.secretAccessKeyRef = key
+            provider = p
+            migrated = true
+        }
+        if var p = provider, p.tokenAccessKeyIDRef == nil,
+           let ak = p.accessKeyID, !ak.isEmpty {
+            let key = "dns.\(p.kind.rawValue).access_key_id"
+            try? secrets.set(ak, forKey: key)
+            p.accessKeyID = nil
+            p.tokenAccessKeyIDRef = key
+            provider = p
+            migrated = true
+        }
+        config.dnsProvider = provider
+
+        if var auth = config.auth {
+            for i in auth.providers.indices where auth.providers[i].clientSecretKeyRef == nil
+                && !auth.providers[i].clientSecret.isEmpty {
+                let key = "oidc.\(auth.providers[i].name).client_secret"
+                try? secrets.set(auth.providers[i].clientSecret, forKey: key)
+                auth.providers[i].clientSecret = ""
+                auth.providers[i].clientSecretKeyRef = key
+                migrated = true
+            }
+            config.auth = auth
+        }
+
+        if migrated {
+            persistModel()
+            problems.append("Migrated legacy inline secrets to the keychain.")
+        }
     }
 
     // MARK: - One-click enablement (OC-1)
@@ -463,6 +521,57 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
+    /// A-7: store a DNS provider token in the keychain and switch the model
+    /// to keychain mode (inline `token` cleared). Returns an error string on
+    /// keychain failure, nil on success.
+    @discardableResult
+    func setDNSProviderToken(_ token: String) -> String? {
+        var p = config.dnsProvider ?? DNSProviderConfig(kind: .cloudflare)
+        let key = "dns.\(p.kind.rawValue).token"
+        do {
+            try secrets.set(token, forKey: key)
+            p.token = ""
+            p.tokenKeyRef = key
+            config.dnsProvider = p
+            persistModel()
+            Task { await applyConfig() }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// A-7: store Route53 keypair in the keychain.
+    @discardableResult
+    func setRoute53Credentials(accessKeyID: String, secretAccessKey: String, region: String?) -> String? {
+        var p = config.dnsProvider ?? DNSProviderConfig(kind: .route53)
+        let akKey = "dns.route53.access_key_id"
+        let skKey = "dns.route53.secret_access_key"
+        do {
+            try secrets.set(accessKeyID, forKey: akKey)
+            try secrets.set(secretAccessKey, forKey: skKey)
+            p = DNSProviderConfig.keychainModeRoute53(accessKeyIDKey: akKey,
+                                                      secretAccessKeyKey: skKey,
+                                                      region: region?.isEmpty == true ? nil : region)
+            config.dnsProvider = p
+            persistModel()
+            Task { await applyConfig() }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// A-7: check whether a keychain secret exists (for UI state).
+    func hasSecret(forKey key: String) -> Bool {
+        (try? secrets.get(forKey: key)) != nil
+    }
+
+    /// Surface a problem message to the UI (problems is private(set)).
+    func reportProblem(_ message: String) {
+        problems.append(message)
+    }
+
     func setListenerTLSMode(_ listenerID: UUID, mode: ListenerTLSMode) {
         guard let idx = config.listeners.firstIndex(where: { $0.id == listenerID }) else { return }
         config.listeners[idx].tlsMode = mode
@@ -493,12 +602,43 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
+    /// A-7: store an OAuth client secret in the keychain and switch the
+    /// provider to keychain mode (inline `clientSecret` cleared).
+    @discardableResult
+    func setProviderClientSecret(_ secret: String, for providerName: String) -> String? {
+        guard var auth = config.auth,
+              let idx = auth.providers.firstIndex(where: { $0.name == providerName }) else {
+            return "Provider '\(providerName)' not found."
+        }
+        let key = "oidc.\(providerName).client_secret"
+        do {
+            try secrets.set(secret, forKey: key)
+            auth.providers[idx].clientSecret = ""
+            auth.providers[idx].clientSecretKeyRef = key
+            config.auth = auth
+            persistModel()
+            Task { await applyConfig() }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// A-7: key for an OAuth provider's client secret (for UI state checks).
+    func providerSecretKey(_ providerName: String) -> String {
+        "oidc.\(providerName).client_secret"
+    }
+
     func removeAuthProvider(_ id: UUID) {
         guard var auth = config.auth else { return }
         let removed = auth.providers.first { $0.id == id }
         auth.providers.removeAll { $0.id == id }
         if let removed {
             auth.portal.providerNames.removeAll { $0 == removed.name }
+            // A-7: drop the keychain secret too, so stale entries don't pile up.
+            if let key = removed.clientSecretKeyRef {
+                try? secrets.delete(forKey: key)
+            }
         }
         config.auth = auth
         Task { await applyConfig() }

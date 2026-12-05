@@ -99,9 +99,18 @@ public struct PublicIPResolver: Sendable {
 /// shape and are wired when their live tests run.
 public struct DNSRecordManager: Sendable {
     public let provider: DNSProviderConfig
+    /// A-7: resolves keychain-backed tokens at request time. Nil = inline
+    /// tokens only (tests/previews).
+    public let secrets: (any SecretStore)?
 
-    public init(provider: DNSProviderConfig) {
+    public init(provider: DNSProviderConfig, secrets: (any SecretStore)? = nil) {
         self.provider = provider
+        self.secrets = secrets
+    }
+
+    /// Resolve the provider token (keychain or inline) for API calls.
+    private func resolvedToken() throws -> String {
+        try provider.resolveToken(from: secrets)
     }
 
     /// Cloudflare returns many extra fields (comment, tags, meta, …); Swift's
@@ -150,7 +159,7 @@ public struct DNSRecordManager: Sendable {
             throw RecordError.apiError("bad zone URL")
         }
         var req = URLRequest(url: url)
-        req.setValue("Bearer \(provider.token)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(try resolvedToken())", forHTTPHeaderField: "Authorization")
         let (data, _) = try await URLSession.shared.data(for: req)
         let zoneResp = try JSONDecoder().decode(CloudflareResponse<[Zone]>.self, from: data)
         guard zoneResp.success, let zone = zoneResp.result?.first(where: {
@@ -159,7 +168,7 @@ public struct DNSRecordManager: Sendable {
             throw RecordError.apiError(zoneResp.errors?.first?.message ?? "zone not found for \(hostname)")
         }
         var recReq = URLRequest(url: URL(string: "\(zoneAPI)/zones/\(zone.id)/dns_records?name=\(hostname)&type=\(type.rawValue.uppercased())")!)
-        recReq.setValue("Bearer \(provider.token)", forHTTPHeaderField: "Authorization")
+        recReq.setValue("Bearer \(try resolvedToken())", forHTTPHeaderField: "Authorization")
         let (recData, _) = try await URLSession.shared.data(for: recReq)
         let recResp = try JSONDecoder().decode(CloudflareResponse<[CloudflareRecord]>.self, from: recData)
         guard recResp.success else {
@@ -192,7 +201,7 @@ public struct DNSRecordManager: Sendable {
         let zoneId = try await zoneID(for: hostname)
         var req = URLRequest(url: URL(string: "\(zoneAPI)/zones/\(zoneId)/dns_records")!)
         req.httpMethod = "POST"
-        req.setValue("Bearer \(provider.token)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(try resolvedToken())", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = ["type": type.rawValue.uppercased(), "name": hostname,
                                    "content": ip, "ttl": 120]
@@ -212,7 +221,7 @@ public struct DNSRecordManager: Sendable {
         }
         var req = URLRequest(url: URL(string: "\(zoneAPI)/zones/\(try await zoneID(for: hostname))/dns_records/\(id)")!)
         req.httpMethod = "PUT"
-        req.setValue("Bearer \(provider.token)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(try resolvedToken())", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = ["type": type.rawValue.uppercased(), "name": hostname,
                                    "content": ip, "ttl": 120]
@@ -227,7 +236,7 @@ public struct DNSRecordManager: Sendable {
     /// Resolve the zone id that owns hostname (longest-suffix match).
     private func zoneID(for hostname: String) async throws -> String {
         var req = URLRequest(url: URL(string: "\(zoneAPI)/zones?per_page=50")!)
-        req.setValue("Bearer \(provider.token)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(try resolvedToken())", forHTTPHeaderField: "Authorization")
         let (data, _) = try await URLSession.shared.data(for: req)
         let resp = try JSONDecoder().decode(CloudflareResponse<[Zone]>.self, from: data)
         guard resp.success, let zones = resp.result else {
@@ -255,11 +264,12 @@ public struct DDNSCoordinator: Sendable {
     public let records: DNSRecordManager
 
     public init(config: DDNSConfig, provider: DNSProviderConfig,
-                resolver: PublicIPResolver = PublicIPResolver()) {
+                resolver: PublicIPResolver = PublicIPResolver(),
+                secrets: (any SecretStore)? = nil) {
         self.config = config
         self.provider = provider
         self.resolver = resolver
-        self.records = DNSRecordManager(provider: provider)
+        self.records = DNSRecordManager(provider: provider, secrets: secrets)
     }
 
     public enum Outcome: Sendable, Equatable {

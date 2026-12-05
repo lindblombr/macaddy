@@ -71,16 +71,42 @@ struct TLSView: View {
                 }
                 .pickerStyle(.segmented)
 
+                // A-7: show whether a secret is already in the keychain.
+                let tokenKey = "dns.\(providerKind.rawValue).token"
+                if model.hasSecret(forKey: tokenKey) {
+                    Label("Token stored in keychain", systemImage: "checkmark.seal.fill")
+                        .foregroundStyle(.green).font(.callout)
+                }
+
                 switch providerKind {
                 case .cloudflare, .desec:
                     SecureField(providerKind == .cloudflare ? "API token" : "Token", text: $token)
                         .textFieldStyle(.roundedBorder)
+                    Button("Save token to keychain") {
+                        if let err = model.setDNSProviderToken(token) {
+                            model.reportProblem(err)
+                        } else {
+                            token = ""
+                        }
+                    }
+                    .disabled(token.isEmpty)
                 case .route53:
                     TextField("Access key ID", text: $accessKey).textFieldStyle(.roundedBorder)
                     SecureField("Secret access key", text: $secretKey).textFieldStyle(.roundedBorder)
                     TextField("Region (optional)", text: $region).textFieldStyle(.roundedBorder)
+                    Button("Save keypair to keychain") {
+                        if let err = model.setRoute53Credentials(
+                            accessKeyID: accessKey, secretAccessKey: secretKey, region: region) {
+                            model.reportProblem(err)
+                        } else {
+                            accessKey = ""; secretKey = ""
+                        }
+                    }
+                    .disabled(accessKey.isEmpty || secretKey.isEmpty)
                 }
-                Button("Save DNS provider") { commitDNS() }
+                Text("Tokens and keys are stored in your login keychain, never in the config file.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -125,6 +151,8 @@ struct TLSView: View {
         }
         if let p = model.config.dnsProvider {
             providerKind = p.kind
+            // A-7: secrets are in the keychain; fields start empty unless a
+            // legacy inline value exists (migration handles those on launch).
             token = p.token
             accessKey = p.accessKeyID ?? ""
             secretKey = p.secretAccessKey ?? ""
@@ -136,18 +164,5 @@ struct TLSView: View {
         model.updateACME(ACMEConfig(
             email: email.trimmingCharacters(in: .whitespaces),
             caURL: useStaging ? ACMEConfig.letsEncryptStaging : ACMEConfig.letsEncryptProduction))
-    }
-
-    private func commitDNS() {
-        var p = DNSProviderConfig(kind: providerKind)
-        switch providerKind {
-        case .cloudflare, .desec:
-            p.token = token
-        case .route53:
-            p.accessKeyID = accessKey.isEmpty ? nil : accessKey
-            p.secretAccessKey = secretKey.isEmpty ? nil : secretKey
-            p.region = region.isEmpty ? nil : region
-        }
-        model.updateDNSProvider(p)
     }
 }

@@ -37,7 +37,12 @@ public struct IdentityProvider: Codable, Sendable, Identifiable, Equatable {
     public var name: String
     public var driver: IdentityProviderDriver
     public var clientID: String
+    /// OAuth client secret. When `clientSecretKeyRef` is set (keychain mode,
+    /// A-7), this is EMPTY on disk and the real secret is resolved from the
+    /// keychain at render time.
     public var clientSecret: String
+    /// Keychain account key for the client secret (nil = legacy inline).
+    public var clientSecretKeyRef: String?
     /// Required for generic: the OIDC discovery document URL, e.g.
     /// https://appleid.apple.com/.well-known/openid-configuration
     public var metadataURL: String?
@@ -58,6 +63,33 @@ public struct IdentityProvider: Codable, Sendable, Identifiable, Equatable {
         self.realm = realm
     }
 
+    /// Keychain-mode construction: secret lives in the keychain under `key`.
+    public static func keychainMode(id: UUID = UUID(), name: String,
+                                    driver: IdentityProviderDriver,
+                                    clientID: String, clientSecretKey: String,
+                                    metadataURL: String? = nil,
+                                    scopes: [String] = ["openid", "email", "profile"],
+                                    realm: String? = nil) -> IdentityProvider {
+        var p = IdentityProvider(id: id, name: name, driver: driver,
+                                clientID: clientID, clientSecret: "",
+                                metadataURL: metadataURL, scopes: scopes, realm: realm)
+        p.clientSecretKeyRef = clientSecretKey
+        return p
+    }
+
+    /// Resolve the effective client secret: keychain value when a ref exists,
+    /// else the inline value.
+    public func resolveClientSecret(from store: (any SecretStore)?) throws -> String {
+        if let key = clientSecretKeyRef {
+            guard let store else { throw SecretResolutionError.storeUnavailable }
+            guard let value = try store.get(forKey: key), !value.isEmpty else {
+                throw SecretResolutionError.missing(key)
+            }
+            return value
+        }
+        return clientSecret
+    }
+
     /// Apple Sign In preset (A-1): generic driver + Apple discovery URL.
     public static func applePreset(name: String = "apple", clientID: String, clientSecret: String) -> IdentityProvider {
         IdentityProvider(name: name, driver: .generic, clientID: clientID, clientSecret: clientSecret,
@@ -71,7 +103,7 @@ public struct IdentityProvider: Codable, Sendable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, driver, clientID, clientSecret, metadataURL, scopes, realm
+        case id, name, driver, clientID, clientSecret, clientSecretKeyRef, metadataURL, scopes, realm
     }
 
     public init(from decoder: Decoder) throws {
@@ -81,6 +113,7 @@ public struct IdentityProvider: Codable, Sendable, Identifiable, Equatable {
         driver = try c.decode(IdentityProviderDriver.self, forKey: .driver)
         clientID = try c.decode(String.self, forKey: .clientID)
         clientSecret = try c.decode(String.self, forKey: .clientSecret)
+        clientSecretKeyRef = try c.decodeIfPresent(String.self, forKey: .clientSecretKeyRef)
         metadataURL = try c.decodeIfPresent(String.self, forKey: .metadataURL)
         scopes = try c.decodeIfPresent([String].self, forKey: .scopes) ?? ["openid", "email", "profile"]
         realm = try c.decodeIfPresent(String.self, forKey: .realm)
@@ -93,6 +126,7 @@ public struct IdentityProvider: Codable, Sendable, Identifiable, Equatable {
         try c.encode(driver, forKey: .driver)
         try c.encode(clientID, forKey: .clientID)
         try c.encode(clientSecret, forKey: .clientSecret)
+        try c.encodeIfPresent(clientSecretKeyRef, forKey: .clientSecretKeyRef)
         try c.encodeIfPresent(metadataURL, forKey: .metadataURL)
         try c.encode(scopes, forKey: .scopes)
         try c.encodeIfPresent(realm, forKey: .realm)

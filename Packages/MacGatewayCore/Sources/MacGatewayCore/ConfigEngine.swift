@@ -4,9 +4,13 @@ import Foundation
 /// (SPEC CF-1: validate before apply).
 public struct ConfigEngine: Sendable {
     public let binaryURL: URL
+    /// A-7: resolves keychain-backed secrets (DNS tokens, OAuth client
+    /// secrets) at render time. Nil = inline secrets only (tests/previews).
+    public let secrets: (any SecretStore)?
 
-    public init(binaryURL: URL) {
+    public init(binaryURL: URL, secrets: (any SecretStore)? = nil) {
         self.binaryURL = binaryURL
+        self.secrets = secrets
     }
 
     // MARK: - Render
@@ -70,7 +74,8 @@ public struct ConfigEngine: Sendable {
                     let subjects = vhost.hosts.isEmpty ? ["_"] : vhost.hosts
                     try Self.addAutomationPolicy(
                         &automationPolicies, subjects: subjects,
-                        config: config, vhost: vhost, vhostTLS: vhostTLS)
+                        config: config, vhost: vhost, vhostTLS: vhostTLS,
+                        secrets: secrets)
                 }
 
                 // mTLS client auth (SPEC TLS-6) attaches to the server's
@@ -147,7 +152,7 @@ public struct ConfigEngine: Sendable {
         // M4: caddy-security app block. Route gates were injected during the
         // listener loop (see gatedRoutes); here we only add the app block.
         if let auth = config.auth, auth.isEnabled {
-            if let securityApp = try Self.renderSecurityApp(auth) {
+            if let securityApp = try Self.renderSecurityApp(auth, secrets: secrets) {
                 apps["security"] = securityApp
             }
         }
@@ -173,7 +178,8 @@ public struct ConfigEngine: Sendable {
     /// - DNS-01 without a configured provider/token → provision error
     static func addAutomationPolicy(
         _ policies: inout [[String: Any]], subjects: [String],
-        config: GatewayConfig, vhost: VHost, vhostTLS: VHostTLS
+        config: GatewayConfig, vhost: VHost, vhostTLS: VHostTLS,
+        secrets: (any SecretStore)?
     ) throws {
         guard let acme = config.acme else {
             throw ConfigError.acmeNotConfigured
@@ -195,20 +201,22 @@ public struct ConfigEngine: Sendable {
             }
             switch provider.kind {
             case .cloudflare:
-                guard !provider.token.isEmpty else {
+                let token = try provider.resolveToken(from: secrets)
+                guard !token.isEmpty else {
                     throw ConfigError.dnsTokenMissing(provider.kind.rawValue)
                 }
                 // Cloudflare's libdns plugin field is `api_token` (probe-
                 // verified: desec uses `token`, route53 uses keypair fields).
-                issuer["challenges"] = ["dns": ["provider": ["name": "cloudflare", "api_token": provider.token]]]
+                issuer["challenges"] = ["dns": ["provider": ["name": "cloudflare", "api_token": token]]]
             case .desec:
-                guard !provider.token.isEmpty else {
+                let token = try provider.resolveToken(from: secrets)
+                guard !token.isEmpty else {
                     throw ConfigError.dnsTokenMissing(provider.kind.rawValue)
                 }
-                issuer["challenges"] = ["dns": ["provider": ["name": "desec", "token": provider.token]]]
+                issuer["challenges"] = ["dns": ["provider": ["name": "desec", "token": token]]]
             case .route53:
-                guard let ak = provider.accessKeyID, !ak.isEmpty,
-                      let sk = provider.secretAccessKey, !sk.isEmpty else {
+                let (ak, sk) = try provider.resolveRoute53Credentials(from: secrets)
+                guard !ak.isEmpty, !sk.isEmpty else {
                     throw ConfigError.dnsTokenMissing("route53")
                 }
                 var p: [String: Any] = ["name": "route53",
@@ -230,7 +238,8 @@ public struct ConfigEngine: Sendable {
 
     /// Render the apps.security.config block from AuthSettings.
     /// Returns nil when auth is not configured.
-    static func renderSecurityApp(_ auth: AuthSettings) throws -> [String: Any]? {
+    /// A-7: resolves keychain-backed client secrets via `secrets`.
+    static func renderSecurityApp(_ auth: AuthSettings, secrets: (any SecretStore)?) throws -> [String: Any]? {
         guard auth.isEnabled else { return nil }
 
         // Guards (A-1..A-7): fail before Caddy's cryptic provision errors.
@@ -251,18 +260,21 @@ public struct ConfigEngine: Sendable {
                     throw ConfigError.authGenericNeedsMetadata(provider.name)
                 }
             }
-            guard !provider.clientID.isEmpty, !provider.clientSecret.isEmpty else {
+            // Resolve the secret (keychain or inline) before the guard.
+            let resolvedSecret = try provider.resolveClientSecret(from: secrets)
+            guard !provider.clientID.isEmpty, !resolvedSecret.isEmpty else {
                 throw ConfigError.authProviderCredentialsMissing(provider.name)
             }
         }
 
         // identity_providers[]
-        let providersJSON: [[String: Any]] = auth.providers.map { p in
+        let providersJSON: [[String: Any]] = try auth.providers.map { p in
+            let resolvedSecret = try p.resolveClientSecret(from: secrets)
             var params: [String: Any] = [
                 "realm": p.realm ?? p.name,
                 "driver": p.driver.rawValue,
                 "client_id": p.clientID,
-                "client_secret": p.clientSecret,
+                "client_secret": resolvedSecret,
                 "response_type": ["code"],
                 "scopes": p.scopes.isEmpty ? ["openid", "email", "profile"] : p.scopes,
                 "required_token_fields": ["access_token", "id_token"],

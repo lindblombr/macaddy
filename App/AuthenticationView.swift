@@ -189,18 +189,23 @@ struct AuthenticationView: View {
     }
 
     private func addProvider() {
+        // A-7: the provider is added WITHOUT its secret in the model; the
+        // secret goes straight to the keychain and the model carries a ref.
         let provider: IdentityProvider
         switch providerPreset {
         case .google:
-            provider = .googlePreset(name: providerName, clientID: clientID, clientSecret: clientSecret)
+            provider = .googlePreset(name: providerName, clientID: clientID, clientSecret: "")
         case .apple:
-            provider = .applePreset(name: providerName, clientID: clientID, clientSecret: clientSecret)
+            provider = .applePreset(name: providerName, clientID: clientID, clientSecret: "")
         case .generic:
             provider = IdentityProvider(name: providerName, driver: .generic,
-                                        clientID: clientID, clientSecret: clientSecret,
+                                        clientID: clientID, clientSecret: "",
                                         metadataURL: metadataURL)
         }
         model.addAuthProvider(provider)
+        if let err = model.setProviderClientSecret(clientSecret, for: providerName) {
+            model.reportProblem(err)
+        }
         providerName = ""; clientID = ""; clientSecret = ""; metadataURL = ""
     }
 }

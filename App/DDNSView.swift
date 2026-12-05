@@ -117,7 +117,7 @@ struct DDNSView: View {
         let ddns = DDNSConfig(enabled: true, hostname: hostname,
                               recordType: recordType,
                               pollIntervalSeconds: max(30, pollInterval))
-        let coordinator = DDNSCoordinator(config: ddns, provider: provider)
+        let coordinator = DDNSCoordinator(config: ddns, provider: provider, secrets: model.secrets)
         Task {
             lastStatus = "Testing…"
             let outcome = await coordinator.pollOnce()

@@ -49,10 +49,16 @@ public enum DNSProviderKind: String, Codable, Sendable, CaseIterable {
 public struct DNSProviderConfig: Codable, Sendable, Equatable {
     public var kind: DNSProviderKind
     /// Cloudflare API token / deSEC token.
+    /// When `tokenKeyRef` is set (keychain mode, A-7), this is EMPTY on disk
+    /// and the real token is resolved from the keychain at render time.
     public var token: String
-    /// Route53 only.
+    /// Keychain account key for the token (nil = legacy inline `token`).
+    public var tokenKeyRef: String?
+    /// Route53 only. Same inline/keychain split as `token`.
     public var accessKeyID: String?
+    public var tokenAccessKeyIDRef: String?
     public var secretAccessKey: String?
+    public var secretAccessKeyRef: String?
     /// Route53 region (default us-east-1).
     public var region: String?
 
@@ -64,6 +70,82 @@ public struct DNSProviderConfig: Codable, Sendable, Equatable {
         self.accessKeyID = accessKeyID
         self.secretAccessKey = secretAccessKey
         self.region = region
+    }
+
+    // MARK: - Keychain references (A-7)
+
+    /// Keychain-mode token: value lives in the keychain under `key`, model
+    /// carries only the ref. Inline `token` stays empty on disk.
+    public static func keychainMode(kind: DNSProviderKind, tokenKey: String,
+                                    region: String? = nil) -> DNSProviderConfig {
+        var p = DNSProviderConfig(kind: kind)
+        p.tokenKeyRef = tokenKey
+        p.region = region
+        return p
+    }
+
+    /// Keychain-mode Route53 keypair.
+    public static func keychainModeRoute53(accessKeyIDKey: String, secretAccessKeyKey: String,
+                                           region: String?) -> DNSProviderConfig {
+        var p = DNSProviderConfig(kind: .route53)
+        p.tokenAccessKeyIDRef = accessKeyIDKey
+        p.secretAccessKeyRef = secretAccessKeyKey
+        p.region = region
+        return p
+    }
+
+    /// Resolve the effective token: keychain value when a ref exists,
+    /// else the inline value. `store` is nil in unit tests / preview.
+    public func resolveToken(from store: (any SecretStore)?) throws -> String {
+        if let key = tokenKeyRef {
+            guard let store else { throw SecretResolutionError.storeUnavailable }
+            guard let value = try store.get(forKey: key), !value.isEmpty else {
+                throw SecretResolutionError.missing(key)
+            }
+            return value
+        }
+        return token
+    }
+
+    /// Resolve the effective Route53 keypair.
+    public func resolveRoute53Credentials(from store: (any SecretStore)?) throws -> (accessKeyID: String, secretAccessKey: String) {
+        let akid: String
+        if let key = tokenAccessKeyIDRef {
+            guard let store else { throw SecretResolutionError.storeUnavailable }
+            guard let value = try store.get(forKey: key), !value.isEmpty else {
+                throw SecretResolutionError.missing(key)
+            }
+            akid = value
+        } else {
+            akid = accessKeyID ?? ""
+        }
+        let skey: String
+        if let key = secretAccessKeyRef {
+            guard let store else { throw SecretResolutionError.storeUnavailable }
+            guard let value = try store.get(forKey: key), !value.isEmpty else {
+                throw SecretResolutionError.missing(key)
+            }
+            skey = value
+        } else {
+            skey = secretAccessKey ?? ""
+        }
+        return (akid, skey)
+    }
+}
+
+/// Secrets-related render failures. ConfigEngine surfaces these as
+/// ConfigError so the Problems panel shows them (CF-6).
+public enum SecretResolutionError: Error, LocalizedError, Equatable {
+    case storeUnavailable
+    case missing(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .storeUnavailable:
+            return "Secret store unavailable — cannot resolve a keychain-backed secret."
+        case .missing(let key):
+            return "Keychain secret '\(key)' is missing. Re-enter it in the settings UI."
+        }
     }
 }
 
