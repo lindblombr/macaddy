@@ -35,7 +35,9 @@ struct OverviewView: View {
                 Text(statusText).font(.title3.weight(.medium))
                 Spacer()
                 if case .running(let port) = model.runtimeState {
-                    Text("admin 127.0.0.1:\(port)")
+                    // String(Int) is locale-independent; interpolation of an
+                    // Int applies grouping separators (19,090).
+                    Text("admin 127.0.0.1:\(String(port))")
                         .foregroundStyle(.secondary)
                         .font(.callout)
                 }
@@ -65,39 +67,52 @@ struct OverviewView: View {
 
     // MARK: - Enablement
 
+    /// The Enable Gateway card is a ONE-TIME action (OC-1). Once the runtime
+    /// is installed AND the proxy is running, it has done its job — hide the
+    /// card entirely instead of showing a dead button. (Before: the button
+    /// reappeared after a relaunch because enablementPhase resets to .idle
+    /// while the runtime auto-starts to .running.)
+    private var isGatewayEnabled: Bool {
+        model.installer.isInstalled
+            && (model.isRuntimeRunning || model.enablementPhase == .ready)
+    }
+
+    @ViewBuilder
     private var enablementCard: some View {
-        Card(title: "Enable Gateway") {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Unpacks the runtime embedded in the app, generates config, and starts the proxy. One time only.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+        if !isGatewayEnabled {
+            Card(title: "Enable Gateway") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Unpacks the runtime embedded in the app, generates config, and starts the proxy. One time only.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
 
-                HStack {
-                    Button {
-                        Task { await model.enableGateway() }
-                    } label: {
-                        Label("Enable Gateway", systemImage: "power")
-                            .frame(maxWidth: .infinity)
+                    HStack {
+                        Button {
+                            Task { await model.enableGateway() }
+                        } label: {
+                            Label("Enable Gateway", systemImage: "power")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.large)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(model.enablementPhase == .installing
+                                  || model.enablementPhase == .starting
+                                  || model.enablementPhase == .ready)
+
+                        if model.enablementPhase == .installing || model.enablementPhase == .starting {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
                     }
-                    .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(model.enablementPhase == .installing
-                              || model.enablementPhase == .starting
-                              || model.enablementPhase == .ready)
 
-                    if model.enablementPhase == .installing || model.enablementPhase == .starting {
-                        ProgressView()
-                            .controlSize(.small)
+                    switch model.enablementPhase {
+                    case .idle: EmptyView()
+                    case .installing: Text("Unpacking embedded runtime…").foregroundStyle(.secondary)
+                    case .starting: Text("Starting proxy…").foregroundStyle(.secondary)
+                    case .ready: Label("Gateway enabled and running.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .failed(let message):
+                        Label(message, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
                     }
-                }
-
-                switch model.enablementPhase {
-                case .idle: EmptyView()
-                case .installing: Text("Unpacking embedded runtime…").foregroundStyle(.secondary)
-                case .starting: Text("Starting proxy…").foregroundStyle(.secondary)
-                case .ready: Label("Gateway enabled and running.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                case .failed(let message):
-                    Label(message, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
                 }
             }
         }
