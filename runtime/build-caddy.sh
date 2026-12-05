@@ -48,7 +48,7 @@ echo "Building caddy ${CADDY_VERSION} with pinned plugins (first build downloads
 
 # Checksum + detached signature (UP-1 verification inputs)
 ( cd "$DIST" && shasum -a 256 "$(basename "$ART")" > "$(basename "$ART").sha256" )
-minisign -Sm "$ART" -s "$KEY"
+printf '\n' | minisign -Sm "$ART" -s "$KEY"
 
 # Provenance record (UP-2): what exactly produced this binary
 SHA="$(shasum -a 256 "$ART" | cut -d' ' -f1)"
