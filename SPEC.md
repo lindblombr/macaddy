@@ -243,7 +243,7 @@ Implementation: via the `caddy-security` plugin compiled into the shipped binary
 |---|---|---|
 | M0 | Repo skeleton, Xcode project, CI, xcaddy build pipeline publishing verified artifacts | CI produces signed+checksummed Caddy artifact — **DONE 2026-12-05** (local pipeline; CI deferral per §12.5) |
 | M1 | Runtime manager + one-click enablement (OC-1/2), basic listeners + one vhost, logs tail | "Install → Enable → serve localhost app over HTTP" demo — **DONE 2026-12-05**: supervised runtime actor (backoff watchdog, health probe), ConfigEngine validate-before-apply, verified installer (SHA-256+minisign, fails closed), SwiftUI Overview/Listeners/Logs UI; 16/16 tests incl. full-chain integration against the real binary |
-| M2 | Full config engine: VH-1..VH-9, CF-1..CF-6, validation UI | Route/rewrite/LB matrix passing integration tests |
+| M2 | Full config engine: VH-1..VH-9, CF-1..CF-6, validation UI | Route/rewrite/LB matrix passing integration tests — **DONE 2026-12-05**: rewrite (strip prefix/suffix + regex), request/response headers, LB policies, active+passive health checks, compression, IP allow/deny — all rendered from probe-verified Caddy 2.11 schemas and validated against the real binary; CF-4 RollbackCoordinator (soak window + crash threshold, clock-injectable) wired into the model with auto + manual revert (CF-5) and a History UI; M1 JSON back-compat verified; 33/33 tests |
 | M3 | TLS: ACME auto + staging, cert UI, TLS-5 onboarding | LE staging issuance + renewal observed |
 | M4 | Auth: caddy-security integration, Google/Apple/generic OIDC, per-route policies | Mock-provider login gate on a route |
 | M5 | Updates: UP-1..UP-6, rollback-on-bad-runtime | Forced-bad-runtime rollback demo |

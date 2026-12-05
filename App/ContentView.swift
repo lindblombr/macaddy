@@ -1,7 +1,7 @@
 import SwiftUI
 import MacGatewayCore
 
-/// Root window: sidebar navigation per SPEC §8 (M1 subset).
+/// Root window: sidebar navigation per SPEC §8.
 struct ContentView: View {
     @State private var model = GatewayAppModel()
     @State private var panel: Panel? = .overview
@@ -11,6 +11,7 @@ struct ContentView: View {
             List(selection: $panel) {
                 Label("Overview", systemImage: "gauge.with.dots.needle.67percent").tag(Panel.overview)
                 Label("Listeners & Routes", systemImage: "network").tag(Panel.listeners)
+                Label("History", systemImage: "clock.arrow.circlepath").tag(Panel.history)
                 Label("Logs", systemImage: "text.alignleft").tag(Panel.logs)
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190)
@@ -18,11 +19,12 @@ struct ContentView: View {
             switch panel {
             case .overview, .none: OverviewView(model: model)
             case .listeners: ListenersView(model: model)
+            case .history: HistoryView(model: model)
             case .logs: LogsView(model: model)
             }
         }
         .frame(minWidth: 860, minHeight: 560)
     }
 
-    enum Panel: Hashable { case overview, listeners, logs }
+    enum Panel: Hashable { case overview, listeners, history, logs }
 }

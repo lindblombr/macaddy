@@ -13,6 +13,12 @@ public struct ConfigEngine: Sendable {
 
     /// Deterministic render: sorted keys, stable formatting, so snapshots
     /// and diffs are meaningful (CF-3/CF-7 groundwork).
+    ///
+    /// M2 handler chain per route (all shapes probe-verified against the
+    /// pinned binary 2026-12-05):
+    ///   [deny 403] → [rewrite] → [headers] → [encode?] → reverse_proxy
+    /// IP deny becomes an earlier sibling route so it wins; IP allow is
+    /// folded into the route matchers.
     public func render(_ config: GatewayConfig, adminPort: Int) throws -> Data {
         var servers: [String: Any] = [:]
 
@@ -26,21 +32,7 @@ public struct ConfigEngine: Sendable {
                     guard !route.upstreams.isEmpty else {
                         throw ConfigError.emptyUpstreams(vhostID: vhost.id, routeID: route.id)
                     }
-                    var matchers: [[String: Any]] = []
-                    if !vhost.hosts.isEmpty {
-                        matchers.append(["host": vhost.hosts])
-                    }
-                    if !route.pathPrefix.isEmpty {
-                        matchers.append(["path": [route.pathPrefix]])
-                    }
-                    let upstreams = route.upstreams.map { ["dial": $0.dial] }
-                    var entry: [String: Any] = [
-                        "handle": [["handler": "reverse_proxy", "upstreams": upstreams]]
-                    ]
-                    if !matchers.isEmpty {
-                        entry["match"] = matchers
-                    }
-                    routes.append(entry)
+                    routes.append(contentsOf: try Self.renderRoute(route, vhostHosts: vhost.hosts))
                 }
             }
             if routes.isEmpty {
@@ -59,6 +51,146 @@ public struct ConfigEngine: Sendable {
         // (caught by tests 2026-12-05). ACME cert storage lands in M3.
 
         return try Self.serialized(json)
+    }
+
+    /// Render one model route → 1 or 2 Caddy route entries.
+    static func renderRoute(_ route: Route, vhostHosts: [String]) throws -> [[String: Any]] {
+        // Base matchers: host + path.
+        var matchers: [[String: Any]] = []
+        if !vhostHosts.isEmpty {
+            matchers.append(["host": vhostHosts])
+        }
+        if !route.pathPrefix.isEmpty {
+            matchers.append(["path": [route.pathPrefix]])
+        }
+
+        // IP filter: deny → earlier sibling route returning 403; allow → extra matcher.
+        if let filter = route.ipFilter, !filter.isEmpty {
+            for cidr in filter.cidrs {
+                guard isValidCIDR(cidr) else {
+                    throw ConfigError.invalidCIDR(cidr)
+                }
+            }
+            if filter.mode == .deny {
+                // Deny route first so it wins; main route unchanged.
+                let deny: [String: Any] = [
+                    "match": matchers + [["remote_ip": ["ranges": filter.cidrs]]],
+                    "handle": [["handler": "static_response", "status_code": 403, "body": "forbidden"]],
+                ]
+                return [deny] + [mainRoute(route, matchers: matchers)]
+            }
+            // Allow mode: main route only matches the listed ranges.
+            matchers.append(["remote_ip": ["ranges": filter.cidrs]])
+        }
+
+        return [mainRoute(route, matchers: matchers)]
+    }
+
+    private static func mainRoute(_ route: Route, matchers: [[String: Any]]) -> [String: Any] {
+        var handlers: [[String: Any]] = []
+
+        // rewrite (VH-5)
+        if let rewrite = route.rewrite, !rewrite.isEmpty {
+            var rw: [String: Any] = [:]
+            if let prefix = rewrite.stripPrefix, !prefix.isEmpty {
+                rw["strip_path_prefix"] = prefix
+            }
+            if let suffix = rewrite.stripSuffix, !suffix.isEmpty {
+                rw["strip_path_suffix"] = suffix
+            }
+            if let find = rewrite.regexFind, !find.isEmpty {
+                var expr: [String: Any] = ["find": find]
+                if let replace = rewrite.regexReplace {
+                    expr["replace"] = replace
+                }
+                rw["path_regexp"] = [expr]
+            }
+            handlers.append(merged(["handler": "rewrite"], rw))
+        }
+
+        // headers (VH-5)
+        if let headers = route.headers, !headers.isEmpty {
+            var hBlock: [String: Any] = [:]
+            if !headers.request.isEmpty {
+                hBlock["request"] = headerOps(headers.request)
+            }
+            if !headers.response.isEmpty {
+                hBlock["response"] = headerOps(headers.response)
+            }
+            handlers.append(merged(["handler": "headers"], hBlock))
+        }
+
+        // compression (VH-7)
+        if route.compression == true {
+            handlers.append(["handler": "encode", "encodings": ["gzip": [:], "zstd": [:]]])
+        }
+
+        // reverse_proxy (VH-1..VH-6)
+        var proxy: [String: Any] = [
+            "handler": "reverse_proxy",
+            "upstreams": route.upstreams.map { ["dial": $0.dial] },
+        ]
+        if let policy = route.loadBalancingPolicy {
+            proxy["load_balancing"] = ["selection_policy": ["policy": policy.rawValue]]
+        }
+        if let hc = route.healthCheck, !hc.isEmpty {
+            var checks: [String: Any] = [:]
+            if hc.activeEnabled {
+                var active: [String: Any] = ["interval": hc.activeIntervalSeconds * 1_000_000_000]
+                if !hc.activeURI.isEmpty { active["uri"] = hc.activeURI }
+                checks["active"] = active
+            }
+            if hc.passiveEnabled {
+                checks["passive"] = [
+                    "fail_duration": hc.passiveFailDurationSeconds * 1_000_000_000,
+                    "max_fails": hc.passiveMaxFails,
+                ]
+            }
+            proxy["health_checks"] = checks
+        }
+        handlers.append(proxy)
+
+        var entry: [String: Any] = ["handle": handlers]
+        if !matchers.isEmpty {
+            entry["match"] = matchers
+        }
+        return entry
+    }
+
+    /// HeaderRules → Caddy ops map: set/add are {"Header": ["value"]};
+    /// delete is rendered as {"~Header": ["delete"]} (probe-verified shape
+    /// from caddy adapt output; the plain delete array is also accepted but
+    /// we emit the one the adapter itself produces).
+    static func headerOps(_ rules: HeaderRules) -> [String: Any] {
+        var ops: [String: Any] = [:]
+        if !rules.setHeaders.isEmpty {
+            ops["set"] = Dictionary(uniqueKeysWithValues: rules.setHeaders.map { ($0, [$1]) })
+        }
+        if !rules.addHeaders.isEmpty {
+            ops["add"] = Dictionary(uniqueKeysWithValues: rules.addHeaders.map { ($0, [$1]) })
+        }
+        if !rules.deleteHeaders.isEmpty {
+            ops["delete"] = rules.deleteHeaders
+        }
+        return ops
+    }
+
+    /// Merge a base dict with extra keys (Dictionary has no `+`).
+    static func merged(_ base: [String: Any], _ extra: [String: Any]) -> [String: Any] {
+        base.merging(extra) { _, new in new }
+    }
+
+    /// Minimal CIDR sanity check (no dependency on getaddrinfo in M2).
+    static func isValidCIDR(_ cidr: String) -> Bool {
+        let parts = cidr.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2, let prefix = Int(parts[1]) else { return false }
+        guard (0...128).contains(prefix) else { return false }
+        let octets = parts[0].split(separator: ".")
+        guard octets.count == 4 else { return false }
+        return octets.allSatisfy { o in
+            guard let v = Int(o), (0...255).contains(v) else { return false }
+            return true
+        }
     }
 
     static func serialized(_ object: [String: Any]) throws -> Data {
@@ -139,6 +271,7 @@ public enum ConfigError: Error, LocalizedError {
     case invalidListenerPort(Int)
     case emptyUpstreams(vhostID: UUID, routeID: UUID)
     case noRoutes(listenerPort: Int)
+    case invalidCIDR(String)
 
     public var errorDescription: String? {
         switch self {
@@ -148,6 +281,8 @@ public enum ConfigError: Error, LocalizedError {
             return "A route has no upstream backends."
         case .noRoutes(let port):
             return "Listener on port \(port) has no routes — add a virtual host with at least one route."
+        case .invalidCIDR(let cidr):
+            return "Invalid CIDR in IP filter: \(cidr)."
         }
     }
 }

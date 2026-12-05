@@ -3,13 +3,22 @@ import MacGatewayCore
 
 /// Listeners & Routes editor (M1 subset: add/remove listeners, vhosts with
 /// host matchers, routes with a single upstream). Every edit triggers
-/// validate-then-apply (CF-1/CF-2).
+/// validate-then-apply (CF-1/CF-2). M2: per-route feature editor.
 struct ListenersView: View {
     @Bindable var model: GatewayAppModel
     @State private var newPort: String = ""
     @State private var newHosts: String = ""
     @State private var newPrefix: String = "/*"
     @State private var newDial: String = ""
+    @State private var featureRoute: FeatureTarget?
+
+    /// Identifies which route's feature sheet to present.
+    struct FeatureTarget: Identifiable, Equatable {
+        let id = UUID()
+        let listenerID: UUID
+        let vhostID: UUID
+        let routeID: UUID
+    }
 
     var body: some View {
         ScrollView {
@@ -41,6 +50,21 @@ struct ListenersView: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .sheet(item: $featureRoute) { target in
+            if let route = findRoute(listenerID: target.listenerID, vhostID: target.vhostID, routeID: target.routeID) {
+                RouteFeaturesView(model: model, listenerID: target.listenerID,
+                                  vhostID: target.vhostID, route: route)
+            } else {
+                Text("Route not found").padding()
+            }
+        }
+    }
+
+    private func findRoute(listenerID: UUID, vhostID: UUID, routeID: UUID) -> Route? {
+        model.config.listeners
+            .first { $0.id == listenerID }?
+            .vhosts.first { $0.id == vhostID }?
+            .routes.first { $0.id == routeID }
     }
 
     @ViewBuilder
@@ -89,6 +113,15 @@ struct ListenersView: View {
                         Text(up.dial).font(.callout).monospaced()
                     }
                     Spacer()
+                    Button {
+                        featureRoute = FeatureTarget(listenerID: listenerID,
+                                                     vhostID: vhost.id, routeID: route.id)
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Route features (rewrite, headers, LB, health, IP filter)")
                     Button {
                         model.removeRoute(routeID: route.id, in: listenerID, vhostID: vhost.id)
                     } label: {

@@ -1,0 +1,234 @@
+import SwiftUI
+import MacGatewayCore
+
+/// Per-route M2 feature editor (SPEC VH-5..VH-7). Presented as a sheet from
+/// the Listeners view. Every toggle/edit triggers validate-then-apply.
+struct RouteFeaturesView: View {
+    @Bindable var model: GatewayAppModel
+    @Environment(\.dismiss) private var dismiss
+    let listenerID: UUID
+    let vhostID: UUID
+    let route: Route
+
+    // Local drafts, applied on "Done".
+    @State private var stripPrefix = ""
+    @State private var stripSuffix = ""
+    @State private var regexFind = ""
+    @State private var regexReplace = ""
+    @State private var setHeaderKey = ""
+    @State private var setHeaderValue = ""
+    @State private var deleteHeaderName = ""
+    @State private var responseHeaderKey = ""
+    @State private var responseHeaderValue = ""
+    @State private var lbPolicy: LoadBalancingPolicy?
+    @State private var healthActive = false
+    @State private var healthURI = "/health"
+    @State private var healthPassive = false
+    @State private var compression = false
+    @State private var ipMode: IPFilter.Mode = .deny
+    @State private var ipCIDR = ""
+    @State private var loaded = false
+
+    var body: some View {
+        Form {
+            Section("Path rewrite") {
+                TextField("Strip prefix (e.g. /api)", text: $stripPrefix)
+                TextField("Strip suffix (e.g. .html)", text: $stripSuffix)
+                TextField("Regex find", text: $regexFind)
+                TextField("Regex replace", text: $regexReplace)
+                Button("Apply rewrite") { commitRewrite() }
+            }
+            Section("Request headers") {
+                HStack {
+                    TextField("Header", text: $setHeaderKey)
+                    TextField("Value", text: $setHeaderValue)
+                    Button("Set") { commitSetHeader() }
+                }
+                HStack {
+                    TextField("Delete header", text: $deleteHeaderName)
+                    Button("Delete") { commitDeleteHeader() }
+                }
+                headerList(route.headers?.request.setHeaders ?? [:],
+                           deletes: route.headers?.request.deleteHeaders ?? [])
+            }
+            Section("Response headers") {
+                HStack {
+                    TextField("Header", text: $responseHeaderKey)
+                    TextField("Value", text: $responseHeaderValue)
+                    Button("Set") { commitResponseHeader() }
+                }
+            }
+            Section("Load balancing") {
+                Picker("Policy", selection: $lbPolicy) {
+                    Text("Default (round robin)").tag(Optional<LoadBalancingPolicy>.none)
+                    ForEach(LoadBalancingPolicy.allCases, id: \.self) { p in
+                        Text(p.rawValue.replacingOccurrences(of: "_", with: " ").capitalized).tag(Optional(p))
+                    }
+                }
+            }
+            Section("Health checks") {
+                Toggle("Active checks", isOn: $healthActive)
+                if healthActive {
+                    TextField("Check URI", text: $healthURI)
+                }
+                Toggle("Passive checks", isOn: $healthPassive)
+            }
+            Section("Misc") {
+                Toggle("Compression (gzip/zstd)", isOn: $compression)
+            }
+            Section("IP filter") {
+                Picker("Mode", selection: $ipMode) {
+                    Text("Deny").tag(IPFilter.Mode.deny)
+                    Text("Allow only").tag(IPFilter.Mode.allow)
+                }
+                .pickerStyle(.segmented)
+                HStack {
+                    TextField("CIDR (e.g. 10.0.0.0/8)", text: $ipCIDR)
+                    Button("Add") { commitIP() }
+                }
+                ipList
+            }
+        }
+        .formStyle(.grouped)
+        .frame(minWidth: 460, minHeight: 520)
+        .navigationTitle("Route features")
+        .onAppear(perform: loadFromRoute)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
+    }
+
+    private var ipList: some View {
+        ForEach(route.ipFilter?.cidrs ?? [], id: \.self) { cidr in
+            HStack {
+                Text(cidr)
+                Spacer()
+                Button {
+                    commitRemoveIP(cidr)
+                } label: { Image(systemName: "trash") }
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func headerList(_ set: [String: String], deletes: [String]) -> some View {
+        ForEach(set.sorted(by: { $0.key < $1.key }), id: \.key) { key, value in
+            HStack {
+                Text("\(key): \(value)").font(.callout)
+                Spacer()
+                Button { commitRemoveSetHeader(key) } label: { Image(systemName: "trash") }
+                    .buttonStyle(.plain)
+            }
+        }
+        ForEach(deletes, id: \.self) { name in
+            HStack {
+                Text("delete \(name)").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button { commitRemoveDeleteHeader(name) } label: { Image(systemName: "trash") }
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func loadFromRoute() {
+        guard !loaded else { return }
+        loaded = true
+        stripPrefix = route.rewrite?.stripPrefix ?? ""
+        stripSuffix = route.rewrite?.stripSuffix ?? ""
+        regexFind = route.rewrite?.regexFind ?? ""
+        regexReplace = route.rewrite?.regexReplace ?? ""
+        lbPolicy = route.loadBalancingPolicy
+        healthActive = route.healthCheck?.activeEnabled ?? false
+        healthURI = route.healthCheck?.activeURI ?? "/health"
+        healthPassive = route.healthCheck?.passiveEnabled ?? false
+        compression = route.compression ?? false
+        ipMode = route.ipFilter?.mode ?? .deny
+    }
+
+    // MARK: - Commit helpers (each writes the route then applies)
+
+    private func mutateRoute(_ mutate: (inout Route) -> Void) {
+        model.updateRouteFeatures(route.id, in: listenerID, vhostID: vhostID, mutate)
+    }
+
+    private func commitRewrite() {
+        mutateRoute { r in
+            let rw = PathRewrite(
+                stripPrefix: stripPrefix.isEmpty ? nil : stripPrefix,
+                stripSuffix: stripSuffix.isEmpty ? nil : stripSuffix,
+                regexFind: regexFind.isEmpty ? nil : regexFind,
+                regexReplace: regexReplace.isEmpty ? nil : regexReplace)
+            r.rewrite = rw.isEmpty ? nil : rw
+        }
+    }
+
+    private func commitSetHeader() {
+        guard !setHeaderKey.isEmpty else { return }
+        mutateRoute { r in
+            var hdr = r.headers ?? RouteHeaderConfig()
+            hdr.request.setHeaders[setHeaderKey] = setHeaderValue
+            r.headers = hdr
+        }
+        setHeaderKey = ""; setHeaderValue = ""
+    }
+
+    private func commitRemoveSetHeader(_ key: String) {
+        mutateRoute { r in
+            guard var hdr = r.headers else { return }
+            hdr.request.setHeaders.removeValue(forKey: key)
+            r.headers = hdr.request.isEmpty && hdr.response.isEmpty ? nil : hdr
+        }
+    }
+
+    private func commitDeleteHeader() {
+        guard !deleteHeaderName.isEmpty else { return }
+        mutateRoute { r in
+            var hdr = r.headers ?? RouteHeaderConfig()
+            if !hdr.request.deleteHeaders.contains(deleteHeaderName) {
+                hdr.request.deleteHeaders.append(deleteHeaderName)
+            }
+            r.headers = hdr
+        }
+        deleteHeaderName = ""
+    }
+
+    private func commitRemoveDeleteHeader(_ name: String) {
+        mutateRoute { r in
+            guard var hdr = r.headers else { return }
+            hdr.request.deleteHeaders.removeAll { $0 == name }
+            r.headers = hdr.request.isEmpty && hdr.response.isEmpty ? nil : hdr
+        }
+    }
+
+    private func commitResponseHeader() {
+        guard !responseHeaderKey.isEmpty else { return }
+        mutateRoute { r in
+            var hdr = r.headers ?? RouteHeaderConfig()
+            hdr.response.setHeaders[responseHeaderKey] = responseHeaderValue
+            r.headers = hdr
+        }
+        responseHeaderKey = ""; responseHeaderValue = ""
+    }
+
+    private func commitIP() {
+        guard !ipCIDR.isEmpty else { return }
+        mutateRoute { r in
+            var filter = r.ipFilter ?? IPFilter(mode: ipMode)
+            filter.mode = ipMode
+            if !filter.cidrs.contains(ipCIDR) { filter.cidrs.append(ipCIDR) }
+            r.ipFilter = filter
+        }
+        ipCIDR = ""
+    }
+
+    private func commitRemoveIP(_ cidr: String) {
+        mutateRoute { r in
+            guard var filter = r.ipFilter else { return }
+            filter.cidrs.removeAll { $0 == cidr }
+            r.ipFilter = filter.cidrs.isEmpty ? nil : filter
+        }
+    }
+}

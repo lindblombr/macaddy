@@ -56,10 +56,56 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     public var pathPrefix: String
     public var upstreams: [Upstream]
 
+    // MARK: M2 features (SPEC VH-5..VH-7). All optional → M1-era persisted
+    // JSON decodes unchanged (absent keys decode to nil/false defaults).
+
+    /// Path rewriting (rewrite handler).
+    public var rewrite: PathRewrite?
+    /// Request/response header manipulation (headers handler).
+    public var headers: RouteHeaderConfig?
+    /// Load balancing selection policy (reverse_proxy load_balancing).
+    public var loadBalancingPolicy: LoadBalancingPolicy?
+    /// Upstream health checks (reverse_proxy health_checks).
+    public var healthCheck: HealthCheckConfig?
+    /// Client-IP allow/deny (remote_ip matcher + respond).
+    public var ipFilter: IPFilter?
+    /// gzip/zstd response compression (encode handler).
+    public var compression: Bool?
+
     public init(id: UUID = UUID(), pathPrefix: String = "/*", upstreams: [Upstream] = []) {
         self.id = id
         self.pathPrefix = pathPrefix
         self.upstreams = upstreams
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        pathPrefix = try c.decodeIfPresent(String.self, forKey: .pathPrefix) ?? "/*"
+        upstreams = try c.decodeIfPresent([Upstream].self, forKey: .upstreams) ?? []
+        rewrite = try c.decodeIfPresent(PathRewrite.self, forKey: .rewrite)
+        headers = try c.decodeIfPresent(RouteHeaderConfig.self, forKey: .headers)
+        loadBalancingPolicy = try c.decodeIfPresent(LoadBalancingPolicy.self, forKey: .loadBalancingPolicy)
+        healthCheck = try c.decodeIfPresent(HealthCheckConfig.self, forKey: .healthCheck)
+        ipFilter = try c.decodeIfPresent(IPFilter.self, forKey: .ipFilter)
+        compression = try c.decodeIfPresent(Bool.self, forKey: .compression)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(pathPrefix, forKey: .pathPrefix)
+        try c.encode(upstreams, forKey: .upstreams)
+        try c.encodeIfPresent(rewrite, forKey: .rewrite)
+        try c.encodeIfPresent(headers, forKey: .headers)
+        try c.encodeIfPresent(loadBalancingPolicy, forKey: .loadBalancingPolicy)
+        try c.encodeIfPresent(healthCheck, forKey: .healthCheck)
+        try c.encodeIfPresent(ipFilter, forKey: .ipFilter)
+        try c.encodeIfPresent(compression, forKey: .compression)
     }
 }
 
@@ -72,4 +118,117 @@ public struct Upstream: Codable, Sendable, Identifiable, Equatable {
         self.id = id
         self.dial = dial
     }
+}
+
+// MARK: - M2: route-level features (SPEC VH-5, VH-6, VH-7)
+//
+// All M2 fields are optional with nil/empty defaults so M1-era persisted
+// JSON decodes unchanged (Codable optionals default when the key is absent).
+
+/// Path rewriting for a route (VH-5). Rendered as Caddy `rewrite` handler
+/// fields (verified 2.11.9): strip_path_prefix / strip_path_suffix /
+/// path_regexp[{find,replace}]. Regex runs first, then strip, per Caddy order.
+public struct PathRewrite: Codable, Sendable, Equatable {
+    public var stripPrefix: String?
+    public var stripSuffix: String?
+    /// Regex `find` pattern; `replace` may reference groups as {name}.
+    public var regexFind: String?
+    public var regexReplace: String?
+
+    public init(stripPrefix: String? = nil, stripSuffix: String? = nil,
+                regexFind: String? = nil, regexReplace: String? = nil) {
+        self.stripPrefix = stripPrefix
+        self.stripSuffix = stripSuffix
+        self.regexFind = regexFind
+        self.regexReplace = regexReplace
+    }
+
+    public var isEmpty: Bool {
+        stripPrefix == nil && stripSuffix == nil && regexFind == nil
+    }
+}
+
+/// One header operation direction. Values render as Caddy's {"Header": ["value"]}
+/// map shape; deletes render as {"~Header": ["delete"]} (verified against
+/// caddy adapt output 2026-12-05).
+///
+/// NOTE: properties are named setHeaders/addHeaders/deleteHeaders because
+/// bare `set`/`add`/`delete` collide with Swift setter/memberwise synthesis.
+public struct HeaderRules: Codable, Sendable, Equatable {
+    public var setHeaders: [String: String]
+    public var addHeaders: [String: String]
+    public var deleteHeaders: [String]
+
+    public init(setHeaders: [String: String] = [:], addHeaders: [String: String] = [:],
+                deleteHeaders: [String] = []) {
+        self.setHeaders = setHeaders
+        self.addHeaders = addHeaders
+        self.deleteHeaders = deleteHeaders
+    }
+
+    public var isEmpty: Bool { setHeaders.isEmpty && addHeaders.isEmpty && deleteHeaders.isEmpty }
+}
+
+public struct RouteHeaderConfig: Codable, Sendable, Equatable {
+    public var request: HeaderRules
+    public var response: HeaderRules
+
+    public init(request: HeaderRules = HeaderRules(), response: HeaderRules = HeaderRules()) {
+        self.request = request
+        self.response = response
+    }
+
+    public var isEmpty: Bool { request.isEmpty && response.isEmpty }
+}
+
+/// Load balancing selection policy (VH-6). Caddy JSON key is `policy`
+/// (NOT `kind` — probe-verified 2.11.9).
+public enum LoadBalancingPolicy: String, Codable, Sendable, CaseIterable {
+    case roundRobin = "round_robin"
+    case leastConn = "least_conn"
+    case ipHash = "ip_hash"
+    case first
+}
+
+/// Upstream health checking (VH-6). Durations are seconds in the model;
+/// the engine renders integer NANOSECONDS (probe-verified). Active checks
+/// accept uri + interval only in 2.11 (status_codes is rejected — probed).
+public struct HealthCheckConfig: Codable, Sendable, Equatable {
+    public var activeEnabled: Bool
+    /// Active check URI, e.g. "/health".
+    public var activeURI: String
+    public var activeIntervalSeconds: Int
+    public var passiveEnabled: Bool
+    public var passiveFailDurationSeconds: Int
+    public var passiveMaxFails: Int
+
+    public init(activeEnabled: Bool = false, activeURI: String = "/health",
+                activeIntervalSeconds: Int = 10,
+                passiveEnabled: Bool = false,
+                passiveFailDurationSeconds: Int = 30,
+                passiveMaxFails: Int = 3) {
+        self.activeEnabled = activeEnabled
+        self.activeURI = activeURI
+        self.activeIntervalSeconds = activeIntervalSeconds
+        self.passiveEnabled = passiveEnabled
+        self.passiveFailDurationSeconds = passiveFailDurationSeconds
+        self.passiveMaxFails = passiveMaxFails
+    }
+
+    public var isEmpty: Bool { !activeEnabled && !passiveEnabled }
+}
+
+/// Client-IP access control for a route (VH-7). Caddy match shape:
+/// {"remote_ip": {"ranges": [...]}} (probe-verified).
+public struct IPFilter: Codable, Sendable, Equatable {
+    public enum Mode: String, Codable, Sendable { case allow, deny }
+    public var mode: Mode
+    public var cidrs: [String]
+
+    public init(mode: Mode = .allow, cidrs: [String] = []) {
+        self.mode = mode
+        self.cidrs = cidrs
+    }
+
+    public var isEmpty: Bool { cidrs.isEmpty }
 }

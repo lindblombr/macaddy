@@ -36,6 +36,14 @@ final class GatewayAppModel {
 
     private var runtime: ProxyRuntime?
     private let engine: ConfigEngine
+    /// CF-4: automatic rollback state machine (soak window + crash threshold).
+    let rollback = RollbackCoordinator()
+    private var soakTimer: Task<Void, Never>?
+    /// The model as last successfully applied/started — the revert target
+    /// for the NEXT edit. Kept in memory + mirrored to disk.
+    private var currentRunningModel: GatewayConfig?
+    /// Set when a rollback was auto-triggered, for UI display.
+    private(set) var lastRollbackNotice: String?
 
     /// Convenience for lifecycle button gating.
     var isRuntimeRunning: Bool {
@@ -80,7 +88,7 @@ final class GatewayAppModel {
             adminPort: adminPort,
             configURL: paths.caddyConfig)
         rt.onStateChanged = { [weak self] state in
-            Task { @MainActor in self?.runtimeState = state }
+            Task { @MainActor in self?.handleRuntimeState(state) }
         }
         rt.onLogLine = { [weak self] line in
             Task { @MainActor in self?.appendLog(line) }
@@ -88,9 +96,73 @@ final class GatewayAppModel {
         runtime = rt
         let json = try engine.render(config, adminPort: adminPort)
         try await rt.start(configJSON: json)
-        do { try store.snapshotConfig(json, summary: "started") } catch {
-            problems.append("History snapshot failed: \(error.localizedDescription)")
+        // Seed the rollback baseline: what we just started is what the next
+        // bad edit should revert to (CF-4).
+        currentRunningModel = config
+        if let snap = snapshotCurrent("started") {
+            await rollback.setRevertTarget(snap)
         }
+        startSoakTimer()
+    }
+
+    /// CF-4 wiring: crash → ask the coordinator whether to revert; healthy
+    /// → nudge soak promotion. Late-crash promotion is handled by the timer.
+    private func handleRuntimeState(_ state: ProxyRuntime.State) {
+        runtimeState = state
+        Task { @MainActor in
+            switch state {
+            case .crashed:
+                if let revertURL = await rollback.recordCrash() {
+                    await performRollback(to: revertURL, reason: "crash threshold reached")
+                }
+            case .running:
+                await rollback.recordHealthy()
+            default:
+                break
+            }
+        }
+    }
+
+    /// Periodic soak promotion check (CF-4): a pending config that survives
+    /// its window crash-free becomes last-known-good.
+    private func startSoakTimer() {
+        soakTimer?.cancel()
+        soakTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000) // 10s
+                guard let self else { return }
+                await self.rollback.promoteIfSoaked()
+            }
+        }
+    }
+
+    /// Apply a rollback: load the snapshot, push it, persist the model back
+    /// to match what's running.
+    private func performRollback(to snapshotURL: URL, reason: String) async {
+        guard let data = try? Data(contentsOf: snapshotURL),
+              let restored = try? JSONDecoder().decode(GatewayConfig.self, from: data) else {
+            problems.append("Rollback failed: could not read snapshot \(snapshotURL.lastPathComponent)")
+            return
+        }
+        config = restored
+        currentRunningModel = restored
+        persistModel()
+        if let rt = runtime, await rt.isRunning {
+            do {
+                let json = try engine.render(config, adminPort: adminPort)
+                try await rt.reload(configJSON: json)
+            } catch {
+                problems.append("Rollback reload failed: \(error.localizedDescription)")
+            }
+        }
+        lastRollbackNotice = "Reverted to previous working configuration (\(reason))."
+        problems.append(lastRollbackNotice!)
+    }
+
+    /// CF-5: manual revert to a history snapshot.
+    func rollbackTo(snapshotURL: URL) async {
+        await rollback.revertManually(to: snapshotURL)
+        await performRollback(to: snapshotURL, reason: "manual revert")
     }
 
     func stopRuntime() async {
@@ -116,6 +188,7 @@ final class GatewayAppModel {
         guard let rt = runtime, await rt.isRunning else {
             // Not running: persist + snapshot only; start will pick it up.
             persistModel()
+            snapshotCurrent("edited")
             return
         }
         do {
@@ -125,13 +198,49 @@ final class GatewayAppModel {
                 problems.append(contentsOf: outcome.errors)
                 return
             }
-            try await rt.reload(configJSON: json)
-            try store.snapshotConfig(json, summary: "applied")
+            // CF-4: BEFORE this edit lands, snapshot the currently-running
+            // model and register it as the revert target. If the new config
+            // crashes the runtime, we roll back to THIS.
+            if let revertTarget = currentRunningModel,
+               let data = try? JSONEncoder().encode(revertTarget),
+               let snap = try? store.snapshotConfig(data, summary: "revert-target") {
+                await rollback.setRevertTarget(snap)
+            }
+            do {
+                try await rt.reload(configJSON: json)
+            } catch {
+                // Apply rejected at the API level → immediate revert decision.
+                if let revertURL = await rollback.recordApplyFailure() {
+                    await performRollback(to: revertURL, reason: "apply rejected")
+                } else {
+                    problems.append(error.localizedDescription)
+                }
+                return
+            }
+            // Apply succeeded: this new config is the pending candidate; it
+            // becomes known-good after a crash-free soak window.
+            if let snap = snapshotCurrent("applied") {
+                await rollback.beginApply(snapshot: snap)
+            }
+            currentRunningModel = config
             persistModel()
         } catch let ConfigError.invalidListenerPort(port) {
             problems.append("Listener port \(port) is invalid.")
         } catch {
             problems.append(error.localizedDescription)
+        }
+    }
+
+    /// Snapshot the CURRENT MODEL (not the Caddy JSON) so rollbacks can
+    /// restore a editable GatewayConfig. Returns the snapshot URL.
+    @discardableResult
+    private func snapshotCurrent(_ summary: String) -> URL? {
+        do {
+            let data = try JSONEncoder().encode(config)
+            return try store.snapshotConfig(data, summary: summary)
+        } catch {
+            problems.append("Snapshot failed: \(error.localizedDescription)")
+            return nil
         }
     }
 
@@ -180,6 +289,24 @@ final class GatewayAppModel {
               let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }) else { return }
         config.listeners[li].vhosts[vi].routes.removeAll { $0.id == routeID }
         Task { await applyConfig() }
+    }
+
+    // MARK: M2 route feature edits (each triggers apply)
+
+    func updateRouteFeatures(_ routeID: UUID, in listenerID: UUID, vhostID: UUID,
+                             _ mutate: (inout Route) -> Void) {
+        guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }),
+              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }),
+              let ri = config.listeners[li].vhosts[vi].routes.firstIndex(where: { $0.id == routeID }) else { return }
+        mutate(&config.listeners[li].vhosts[vi].routes[ri])
+        Task { await applyConfig() }
+    }
+
+    // MARK: - History (CF-5)
+
+    /// Config history snapshots, newest first, with metadata.
+    func history() -> [(url: URL, meta: GatewayStore.HistoryMeta)] {
+        (try? store.historyEntries()) ?? []
     }
 
     // MARK: - Logs (LM-1 groundwork)
