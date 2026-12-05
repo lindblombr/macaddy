@@ -716,15 +716,47 @@ final class GatewayAppModel {
             reachable[dial] = await Self.tcpReachable(dial)
         }
 
-        doctorReport = Doctor().run(
+        // Multi-Caddy detection: who is bound to our listener ports?
+        let doctor = Doctor()
+        let ports = config.listeners.map(\.port)
+        let ourChildPID = await runtime?.processID ?? 0
+        let portOwners = doctor.scanPortOwners(ports: ports)
+
+        doctorReport = doctor.run(
             installedVersion: installedVersion, expectedVersion: expectedVersion,
             isInstalled: isInstalled, isRunning: isRunning,
             adminReachable: adminReachable,
-            ports: config.listeners.map(\.port),
+            ports: ports,
             certExpiryDates: certExpiry,
             ddnsEnabled: ddnsEnabled, lastDDNSUpdate: lastDDNS,
             pollIntervalSeconds: config.ddns?.pollIntervalSeconds ?? 60,
-            upstreams: upstreams, reachable: reachable)
+            upstreams: upstreams, reachable: reachable,
+            portOwners: portOwners, ourChildPID: ourChildPID)
+    }
+
+    /// M7: correction for stray processes bound to our listener ports.
+    /// Safety: only terminates processes whose executable path IS the
+    /// gateway runtime binary (never foreign/recycled PIDs), never our own
+    /// supervised child. Re-runs the doctor afterwards so the report
+    /// reflects the fix. Returns a human-readable result line.
+    @discardableResult
+    func fixStrayProcesses() async -> String {
+        let doctor = Doctor()
+        let ports = config.listeners.map(\.port)
+        let ourChildPID = await runtime?.processID ?? 0
+        let owners = doctor.scanPortOwners(ports: ports)
+        let strays = doctor.remediation(for: owners, ourChildPID: ourChildPID)
+        guard !strays.isEmpty else {
+            await runDoctor()
+            return "No stray processes found."
+        }
+        let signalled = doctor.terminateOwners(strays, binaryPath: paths.caddyBinary.path)
+        let killed = signalled.map { "PID \($0)" }.joined(separator: ", ")
+        await runDoctor()
+        if killed.isEmpty {
+            return "Stray processes found (\(strays.count)) but none matched the gateway runtime binary — not terminated. Investigate manually."
+        }
+        return "Terminated stray gateway process(es): \(killed)."
     }
 
     /// The Caddy version this app build pins (mirrors runtime/build-caddy.sh).

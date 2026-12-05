@@ -7,6 +7,8 @@ import MacGatewayCore
 /// shows a parsed snapshot of Caddy's Prometheus endpoint.
 struct DoctorView: View {
     @Bindable var model: GatewayAppModel
+    @State private var strayFixResult: String?
+    @State private var fixingStrays = false
 
     var body: some View {
         ScrollView {
@@ -39,6 +41,9 @@ struct DoctorView: View {
                     ForEach(report.checks) { check in
                         checkRow(check)
                     }
+                    if report.checks.contains(where: { $0.id == "caddy_processes" && $0.status == .fail }) {
+                        strayFixRow
+                    }
                     HStack {
                         Spacer()
                         Button("Re-run") {
@@ -65,10 +70,42 @@ struct DoctorView: View {
             Text(check.detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .textSelection(.enabled)
             if let hint = check.hint {
                 Text("→ \(hint)")
                     .font(.caption)
                     .foregroundStyle(.orange)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// Correction row shown when stray processes are detected on our ports.
+    private var strayFixRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button {
+                    fixingStrays = true
+                    Task {
+                        strayFixResult = await model.fixStrayProcesses()
+                        fixingStrays = false
+                    }
+                } label: {
+                    if fixingStrays {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Terminate stray processes", systemImage: "wrench.and.screwdriver")
+                    }
+                }
+                .disabled(fixingStrays)
+                Text("Only gateway-runtime processes are terminated; your managed process is never touched.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            if let result = strayFixResult {
+                Text(result)
+                    .font(.caption)
+                    .foregroundStyle(.green)
             }
         }
         .padding(.vertical, 4)

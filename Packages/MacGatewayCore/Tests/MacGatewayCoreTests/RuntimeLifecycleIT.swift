@@ -93,7 +93,8 @@ struct RuntimeLifecycleIT {
 
         let runtime = ProxyRuntime(binaryURL: paths.caddyBinary,
                                    adminPort: Self.adminPort,
-                                   configURL: paths.caddyConfig)
+                                   configURL: paths.caddyConfig,
+                                   pidFileURL: paths.caddyPID)
         try await runtime.start(configJSON: initialJSON)
 
         // 4. Serve: the listener proxies to the backend.

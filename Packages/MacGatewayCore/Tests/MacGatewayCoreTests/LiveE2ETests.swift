@@ -111,7 +111,8 @@ struct LiveE2ETests {
         #expect(validation.valid)
 
         let runtime = ProxyRuntime(binaryURL: paths.caddyBinary,
-                                   adminPort: Self.adminPort, configURL: paths.caddyConfig)
+                                   adminPort: Self.adminPort, configURL: paths.caddyConfig,
+                                   pidFileURL: paths.caddyPID)
         try await runtime.start(configJSON: json)
 
         // Real HTTPS request with cert validation disabled (self-signed).
@@ -170,7 +171,8 @@ struct LiveE2ETests {
         let json = try engine.render(config, adminPort: Self.adminPort)
 
         let runtime = ProxyRuntime(binaryURL: paths.caddyBinary,
-                                   adminPort: Self.adminPort, configURL: paths.caddyConfig)
+                                   adminPort: Self.adminPort, configURL: paths.caddyConfig,
+                                   pidFileURL: paths.caddyPID)
         try await runtime.start(configJSON: json)
         let firstPID = await runtime.processID
         #expect(firstPID > 0)

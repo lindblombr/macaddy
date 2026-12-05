@@ -210,17 +210,167 @@ public struct Doctor: Sendable {
                     ports: [Int], certExpiryDates: [String: Date],
                     ddnsEnabled: Bool, lastDDNSUpdate: Date?, pollIntervalSeconds: Int,
                     upstreams: [String], reachable: [String: Bool],
+                    portOwners: [PortOwner] = [], ourChildPID: Int32 = 0,
                     now: Date = Date()) -> Report {
         let checks = [
             runtimeCheck(isInstalled: isInstalled, isRunning: isRunning,
                          adminReachable: adminReachable),
             versionCheck(installedVersion: installedVersion, expectedVersion: expectedVersion),
             listenerCheck(ports: ports),
+            caddyProcessCheck(portOwners: portOwners, ourChildPID: ourChildPID),
             certificateCheck(certExpiryDates: certExpiryDates, now: now),
             ddnsCheck(ddnsEnabled: ddnsEnabled, lastDDNSUpdate: lastDDNSUpdate,
                       pollIntervalSeconds: pollIntervalSeconds, now: now),
             backendCheck(upstreams: upstreams, reachable: reachable),
         ]
         return Report(checks: checks, generatedAt: now)
+    }
+
+    // MARK: - Caddy process detection (M7)
+
+    /// One observed process bound to one of our configured listener ports.
+    public struct PortOwner: Sendable, Equatable, Identifiable {
+        public let pid: Int32
+        /// Process name (e.g. "caddy").
+        public let name: String
+        /// Executable path, when resolvable.
+        public let exePath: String?
+        /// The listener port this process is bound to.
+        public let port: Int
+
+        public var id: Int32 { pid }
+        public init(pid: Int32, name: String, exePath: String?, port: Int) {
+            self.pid = pid
+            self.name = name
+            self.exePath = exePath
+            self.port = port
+        }
+    }
+
+    /// Detect multiple Caddy processes contending for our listener ports and
+    /// report them. Detection is pure (injected scan); correction lives in
+    /// `remediation(for:ourChildPID:)`.
+    public func caddyProcessCheck(portOwners: [PortOwner], ourChildPID: Int32) -> Check {
+        // Owners that are our own supervised child are fine.
+        let foreign = portOwners.filter { $0.pid != ourChildPID }
+        guard !foreign.isEmpty else {
+            if portOwners.isEmpty {
+                return Check(id: "caddy_processes", title: "Caddy processes", status: .ok,
+                             detail: "No stray processes found on listener ports.")
+            }
+            return Check(id: "caddy_processes", title: "Caddy processes", status: .ok,
+                         detail: "Only the managed gateway process is bound to listener ports.")
+        }
+
+        var lines: [String] = []
+        for owner in foreign {
+            let exe = owner.exePath.map { " (\($0))" } ?? ""
+            lines.append("PID \(owner.pid) \"\(owner.name)\"\(exe) on port \(owner.port)")
+        }
+        return Check(id: "caddy_processes", title: "Caddy processes", status: .fail,
+                     detail: "Found \(foreign.count) unexpected process(es) bound to listener ports:\n" +
+                         lines.joined(separator: "\n"),
+                     hint: "These contend for the ports (SO_REUSEPORT lets multiple binders share them). " +
+                         "Use Fix to terminate them — the gateway will keep serving from its own process.")
+    }
+
+    /// Correction for a detected multi-process situation: PIDs safe to
+    /// terminate (foreign owners of our listener ports). The caller performs
+    /// the actual kill and re-runs the check. Never includes our own child.
+    public func remediation(for portOwners: [PortOwner], ourChildPID: Int32) -> [PortOwner] {
+        portOwners.filter { $0.pid != ourChildPID && $0.pid > 0 }
+    }
+
+    // MARK: - Live port-owner scanning
+
+    /// Scan the machine for processes bound to the given listener ports.
+    /// Uses `lsof` (present on every macOS); the command path is injectable
+    /// for tests. Returns one PortOwner per unique PID (a process bound to
+    /// two of our ports is reported once, against the first port scanned).
+    public func scanPortOwners(ports: [Int], lsofPath: String = "/usr/sbin/lsof",
+                               env: [String: String] = ProcessInfo.processInfo.environment) -> [PortOwner] {
+        guard !ports.isEmpty else { return [] }
+        // One lsof invocation per port keeps parsing trivial and avoids the
+        // comma-list quoting pitfalls; ports are few (1–3 typical).
+        var owners: [PortOwner] = []
+        var seen = Set<Int32>()
+        for port in ports {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: lsofPath)
+            process.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "pcn"]
+            var e = env
+            e["PATH"] = "/usr/sbin:/usr/bin:/bin:/sbin"
+            process.environment = e
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = Pipe()
+            do {
+                try process.run()
+            } catch {
+                continue
+            }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard let out = String(data: data, encoding: .utf8) else { continue }
+            // -F output: p<pid>, c<name>, n<addr> lines, one record per process.
+            var currentPID: Int32?
+            var currentName = ""
+            for line in out.split(separator: "\n", omittingEmptySubsequences: true) {
+                guard line.count > 1 else { continue }
+                let tag = line.first
+                let value = String(line.dropFirst())
+                switch tag {
+                case "p":
+                    currentPID = Int32(value)
+                    currentName = ""
+                case "c":
+                    currentName = value
+                default:
+                    break
+                }
+                if tag == Character("n"), let pid = currentPID, !seen.contains(pid) {
+                    seen.insert(pid)
+                    owners.append(PortOwner(pid: pid, name: currentName.isEmpty ? "unknown" : currentName,
+                                            exePath: Self.executablePath(pid: pid), port: port))
+                }
+            }
+        }
+        return owners
+    }
+
+    /// Resolve a PID's executable path (best effort; nil if unreadable).
+    static func executablePath(pid: Int32) -> String? {
+        var buf = [CChar](repeating: 0, count: 4096)
+        let rc = proc_pidpath(pid, &buf, UInt32(buf.count))
+        guard rc > 0 else { return nil }
+        let end = buf.firstIndex(of: 0) ?? buf.endIndex
+        let bytes = buf[buf.startIndex..<end].map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// Terminate the given owners (SIGTERM, brief grace, SIGKILL). Safety:
+    /// only kills PIDs whose executable path matches `binaryPath` when that
+    /// path is supplied — never touches a recycled or foreign PID blindly.
+    /// Returns the PIDs actually signalled.
+    @discardableResult
+    public func terminateOwners(_ owners: [PortOwner], binaryPath: String?,
+                                graceSeconds: Double = 2) -> [Int32] {
+        var signalled: [Int32] = []
+        for owner in owners {
+            if let binaryPath {
+                // Only terminate processes that ARE the gateway runtime.
+                guard let exe = owner.exePath, exe == binaryPath else { continue }
+            }
+            if kill(owner.pid, SIGTERM) != 0 { continue }
+            signalled.append(owner.pid)
+            let deadline = Date().addingTimeInterval(graceSeconds)
+            while Date() < deadline && kill(owner.pid, 0) == 0 {
+                usleep(50_000)
+            }
+            if kill(owner.pid, 0) == 0 {
+                kill(owner.pid, SIGKILL)
+            }
+        }
+        return signalled
     }
 }
