@@ -70,12 +70,34 @@ struct ListenersView: View {
     @ViewBuilder
     private func listenerCard(_ listener: Listener) -> some View {
         Card(title: "Listener :\(listener.port)") {
+            portEditor(listener)
             if let redirect = listener.redirect {
                 // Redirect listener: serves only the redirect response.
                 redirectEditor(listener, redirect)
             } else {
                 redirectSetup(listener)
             }
+        }
+    }
+
+    /// Editable bound port. Commit on Enter / focus loss; invalid or duplicate
+    /// ports are rejected with a problem message (model-side guard).
+    @ViewBuilder
+    private func portEditor(_ listener: Listener) -> some View {
+        HStack {
+            Text("Bound port")
+                .font(.callout)
+            TextField("", value: Binding(
+                get: { listener.port },
+                set: { model.setListenerPort($0, listenerID: listener.id) }),
+                      format: .number)
+                .frame(width: 90)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { /* commit on Enter */ }
+            Text("The router's port-forward should point here (e.g. WAN 80 → this port).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
         }
     }
 

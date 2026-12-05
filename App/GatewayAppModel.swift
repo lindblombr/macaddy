@@ -474,6 +474,23 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
+    /// Change a listener's bound port (e.g. move a redirect listener from
+    /// :80 to :8080 when the router forwards 80 → 8080). Rejected with a
+    /// problem message on invalid ports or duplicates with another listener.
+    func setListenerPort(_ port: Int, listenerID: UUID) {
+        guard (1...65535).contains(port) else {
+            problems.append("Port \(port) is out of range (1–65535).")
+            return
+        }
+        guard let idx = config.listeners.firstIndex(where: { $0.id == listenerID }) else { return }
+        guard !config.listeners.enumerated().contains(where: { $0.offset != idx && $0.element.port == port }) else {
+            problems.append("Port \(port) is already used by another listener.")
+            return
+        }
+        config.listeners[idx].port = port
+        Task { await applyConfig() }
+    }
+
     // MARK: - Listener redirect (SPEC L-2)
 
     /// Set/clear a listener-level redirect. A redirect listener serves only
