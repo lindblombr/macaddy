@@ -18,6 +18,10 @@ targets:
     platform: macOS
     sources:
       - App
+    preBuildScripts:
+      - name: Stage Runtime
+        script: scripts/stage-runtime.sh
+        basedOnDependencyAnalysis: false
     dependencies:
       - package: MacGatewayCore
         product: MacGatewayCore

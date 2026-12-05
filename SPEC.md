@@ -1,6 +1,6 @@
 # mac-gateway — Formal Specification
 
-**Version:** 0.1.2-draft
+**Version:** 0.2.0-draft
 **Date:** 2026-12-05
 **Status:** Draft for review — all open questions resolved or deferred (see §12)
 **Target platform:** macOS 15+ (Apple Silicon & Intel), SwiftUI, Swift 6 strict concurrency
@@ -172,7 +172,7 @@ Implementation: via the `caddy-security` plugin compiled into the shipped binary
 ### 4.7 One-click enablement
 | ID | Level | Requirement |
 |---|---|---|
-| OC-1 | MUST | First-run flow: install app → **Enable Gateway** button → app (1) downloads pinned Caddy build from trusted source with checksum + signature verification, (2) unpacks into app storage, (3) generates base config (localhost admin, default listener), (4) creates ACME account if Let's Encrypt enabled, (5) starts proxy, (6) verifies health. User sees progress per step; any failure is recoverable and reported. |
+| OC-1 | MUST | First-run flow: install app → **Enable Gateway** button → app (1) unpacks the **embedded runtime from the app bundle** into app storage (integrity: the app's code signature over the bundle + SHA-256 corruption guard at unpack; no network, no user steps), (2) generates base config (localhost admin, default listener), (3) creates ACME account if Let's Encrypt enabled [M3], (4) starts proxy, (5) verifies health. User sees progress per step; any failure is recoverable and reported. |
 | OC-2 | MUST | On subsequent launches, no user action needed: runtime present → start proxy per LR-4. |
 | OC-3 | SHOULD | "Doctor" screen: checks ports, cert validity/expiry, DDNS record freshness, backend reachability, app version vs runtime version. |
 
@@ -202,7 +202,7 @@ Implementation: via the `caddy-security` plugin compiled into the shipped binary
 
 | ID | Level | Requirement |
 |---|---|---|
-| UP-1 | MUST | Artifacts fetched only from the project's trusted source (GitHub Releases of this repo, which publishes the custom Caddy builds). Verification: SHA-256 checksum **and** minisign/signature check against a pinned key; binary re-verified on every launch. Mismatch ⇒ quarantine + refuse to run + alert. |
+| UP-1 | MUST | **Scope: network-fetched artifacts only** (update feed per UP-3..UP-6). The initial runtime ships embedded in the app bundle (OC-1); its integrity comes from the app's code signature plus a SHA-256 corruption guard at unpack — no minisign/network step there. For downloaded artifacts: fetch only from the project's trusted source, verify SHA-256 **and** minisign signature against a pinned key; re-verify on every launch. Mismatch ⇒ quarantine + refuse to run + alert. |
 | UP-2 | MUST | Pin a known-good runtime version per app release; app records installed version + provenance (build recipe, upstream commit). |
 | UP-3 | MUST | Periodic update check (default weekly, user-adjustable) against the releases feed. |
 | UP-4 | MUST | Update flow: download → verify → stage → validate config compatibility → swap → health probe → if failure, auto-revert to previous runtime binary and config snapshot (composes with CF-4). |
@@ -258,6 +258,7 @@ Implementation: via the `caddy-security` plugin compiled into the shipped binary
 4. ~~**Multi-user/multi-profile:** single gateway config per machine assumed.~~ **DECIDED 2026-12-05:** one configuration, one proxy process, per machine. No multi-profile design.
 5. ~~**Distribution:** direct-download DMG + appcast (Sparkle) vs. homebrew cask only.~~ **DEFERRED 2026-12-05:** personal project; distribution channel undecided ("cross that bridge when we get there"). Consequences accepted for now: (a) no Sparkle/appcast work in M0–M7; (b) the runtime update feed (§7) may target a local/self-hosted artifact location instead of public GitHub Releases — UP-1/UP-4 verification semantics are unchanged, only the feed URL is configurable; (c) upstream-update integration for the custom Caddy build (UP-9) will be handled by the user's own agent rather than a published CI pipeline — the spec keeps UP-9's *semantics* (rebuild on upstream security release, re-verify, surface in changelog) but the *execution* is a personal automation, not a product feature.
 6. **Data-path policy (decided 2026-12-05):** no third-party tunnels/relays in the data path, ever. Reachability = DDNS + user's port-forward. Trade accepted: availability tied to the user's IP and forward correctness; DD-5 + Doctor screen exist to catch misconfiguration.
+7. **Embedded runtime (decided 2026-12-05):** the Caddy artifact is built by `make runtime` and **staged into the app bundle** at build time (`scripts/stage-runtime.sh`, pre-build phase). Enable Gateway unpacks it from the bundle — zero user steps, zero network for first run. Trust anchor = the app's code signature (Developer ID/notarization); the embedded SHA-256 is a corruption guard. App releases pin the runtime version (app update = runtime update); upstream tracking stays with the user's automation per §12.5/UP-9 semantics. Consequences: app binary grows ~73 MB; `make build` fails loudly if `dist/` has no verified artifact.
 
 ---
 

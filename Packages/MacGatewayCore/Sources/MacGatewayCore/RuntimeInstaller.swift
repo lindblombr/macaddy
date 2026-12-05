@@ -97,6 +97,56 @@ public struct RuntimeInstaller: Sendable {
         FileManager.default.isExecutableFile(atPath: paths.caddyBinary.path)
     }
 
+    // MARK: - Embedded runtime (SPEC OC-1, §12.7)
+
+    /// Locate the runtime staged inside the app bundle (Resources/runtime/).
+    public static func embeddedRuntimeURL(in bundle: Bundle = .main) -> URL? {
+        let url = bundle.resourceURL?.appendingPathComponent("runtime/caddy")
+        guard let url, FileManager.default.isExecutableFile(atPath: url.path) else { return nil }
+        return url
+    }
+
+    /// Install the runtime embedded in the app bundle into app storage.
+    ///
+    /// Trust model: the artifact's integrity is guaranteed by the app's code
+    /// signature over the whole bundle. The embedded SHA-256 sidecar is a
+    /// *corruption* guard (bad copy, partial extract) — not a supply-chain
+    /// check; there is nothing to verify against a trusted key because nothing
+    /// crossed a network.
+    public func installEmbedded(bundle: Bundle = .main) async throws {
+        guard let embedded = Self.embeddedRuntimeURL(in: bundle) else {
+            throw InstallError.artifactMissing("no embedded runtime in app bundle")
+        }
+        try paths.ensureDirectories()
+
+        // Corruption guard: SHA-256 against the embedded sidecar.
+        let shaURL = bundle.resourceURL!.appendingPathComponent("runtime/caddy.sha256")
+        if let expected = try? String(contentsOf: shaURL, encoding: .utf8) {
+            let actual = try Self.sha256(of: embedded)
+            let expectedHash = expected.split(separator: " ").first.map(String.init) ?? ""
+            guard actual == expectedHash else {
+                throw InstallError.checksumMismatch
+            }
+        }
+
+        // Copy into app storage; re-set exec bit after move.
+        let dest = paths.caddyBinary
+        try FileManager.default.removeItemIfExists(at: dest)
+        try FileManager.default.copyItem(at: embedded, to: dest)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
+
+        // Provenance travels with the artifact (UP-2).
+        let provSrc = bundle.resourceURL!.appendingPathComponent("runtime/provenance.json")
+        if FileManager.default.fileExists(atPath: provSrc.path) {
+            try? FileManager.default.removeItemIfExists(at: paths.provenance)
+            try FileManager.default.copyItem(at: provSrc, to: paths.provenance)
+        }
+
+        guard FileManager.default.isExecutableFile(atPath: dest.path) else {
+            throw InstallError.binaryNotExecutable
+        }
+    }
+
     // MARK: - Helpers
 
     static var minisignPath: String {

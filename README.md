@@ -17,6 +17,8 @@ verified updates, and config rollback.
 | `make verify` | Verify the artifact: checksum, signature, smoke run (SPEC UP-1) |
 | `make check` | runtime + build + verify |
 
+`make build` stages the verified artifact into the app bundle (pre-build phase). The app unpacks it on first run — no user steps, no network for the initial install (SPEC OC-1, §12.7).
+
 ## Runtime pinning
 
 `runtime/build-caddy.sh` is the single source of truth for pinned versions

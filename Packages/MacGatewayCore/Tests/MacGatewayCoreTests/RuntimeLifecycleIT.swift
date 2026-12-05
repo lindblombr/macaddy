@@ -161,4 +161,50 @@ struct RuntimeLifecycleIT {
         }
         #expect(!installer.isInstalled)
     }
+
+    /// OC-1 embedded path: fabricate a real .app layout (as
+    /// scripts/stage-runtime.sh produces), load it via Bundle(path:), and
+    /// run the actual installEmbedded against it.
+    @Test("embedded install unpacks staged runtime (OC-1)")
+    func embeddedInstall() async throws {
+        guard let artifact = Self.artifactURL else {
+            Issue.record("SKIP: no local caddy artifact")
+            return
+        }
+        let paths = tempPaths()
+        let installer = RuntimeInstaller(paths: paths)
+
+        // Fabricate the bundle layout stage-runtime.sh produces.
+        let fakeApp = paths.root.appendingPathComponent("FakeApp.app")
+        let res = fakeApp.appendingPathComponent("Contents/Resources/runtime")
+        try FileManager.default.createDirectory(at: res, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: artifact, to: res.appendingPathComponent("caddy"))
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: Self.artifactPath + ".sha256"),
+            to: res.appendingPathComponent("caddy.sha256"))
+        try FileManager.default.copyItem(
+            at: artifact.deletingLastPathComponent().appendingPathComponent("provenance.json"),
+            to: res.appendingPathComponent("provenance.json"))
+
+        let bundle = Bundle(path: fakeApp.path)
+        #expect(bundle != nil)
+
+        // The real code path: unpack embedded → app storage.
+        try await installer.installEmbedded(bundle: bundle!)
+        #expect(installer.isInstalled)
+        #expect(FileManager.default.isExecutableFile(atPath: paths.caddyBinary.path))
+
+        // Corrupt the embedded copy → the unpack guard must reject.
+        var h = try FileHandle(forWritingTo: res.appendingPathComponent("caddy"))
+        try h.seek(toOffset: 500)
+        try h.write(contentsOf: Data([0xff]))
+        try h.close()
+        // Fresh install target so the guard, not isInstalled, decides.
+        let paths2 = tempPaths()
+        let installer2 = RuntimeInstaller(paths: paths2)
+        await #expect(throws: RuntimeInstaller.InstallError.checksumMismatch) {
+            try await installer2.installEmbedded(bundle: bundle!)
+        }
+        #expect(!installer2.isInstalled)
+    }
 }

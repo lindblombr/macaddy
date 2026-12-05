@@ -53,16 +53,16 @@ final class GatewayAppModel {
 
     // MARK: - One-click enablement (OC-1)
 
-    /// Install the verified runtime artifact from dist/ and start the proxy.
-    /// The artifact + public key come from the repo checkout (M1: local
-    /// build; M5 swaps the source for a verified remote feed, UP-1).
-    func enableGateway(artifactURL: URL, signingPublicKey: URL) async {
+    /// One-click enablement (OC-1): unpack the runtime EMBEDDED in the app
+    /// bundle into app storage, then start. Zero user steps, zero network.
+    /// Integrity: the app's code signature over the bundle + SHA-256
+    /// corruption guard at unpack (RuntimeInstaller.installEmbedded).
+    func enableGateway() async {
         enablementPhase = .installing
         problems = []
         do {
             try paths.ensureDirectories()
-            try await installer.installVerified(
-                artifactURL: artifactURL, signingPublicKey: signingPublicKey)
+            try await installer.installEmbedded()
             enablementPhase = .starting
             try await startRuntime()
             enablementPhase = .ready

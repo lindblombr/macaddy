@@ -4,12 +4,6 @@ import MacGatewayCore
 /// Overview: runtime status, one-click enablement (OC-1), lifecycle controls.
 struct OverviewView: View {
     @Bindable var model: GatewayAppModel
-    @State private var artifactPath: String = ""
-    @State private var publicKeyPath: String = ""
-
-    private var defaults: UserDefaults { .standard }
-    private let artifactKey = "mg.artifactPath"
-    private let publicKeyKey = "mg.publicKeyPath"
 
     var body: some View {
         ScrollView {
@@ -26,10 +20,6 @@ struct OverviewView: View {
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .onAppear {
-            artifactPath = defaults.string(forKey: artifactKey) ?? ""
-            publicKeyPath = defaults.string(forKey: publicKeyKey) ?? ""
         }
     }
 
@@ -77,31 +67,22 @@ struct OverviewView: View {
     private var enablementCard: some View {
         Card(title: "Enable Gateway") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Installs the verified Caddy runtime (SHA-256 + minisign checked), generates config, and starts the proxy. One time only.")
+                Text("Unpacks the runtime embedded in the app, generates config, and starts the proxy. One time only.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
-                LabeledField(label: "Runtime artifact", path: $artifactPath, key: artifactKey)
-                LabeledField(label: "Signing public key", path: $publicKeyPath, key: publicKeyKey)
-
                 HStack {
                     Button {
-                        defaults.set(artifactPath, forKey: artifactKey)
-                        defaults.set(publicKeyPath, forKey: publicKeyKey)
-                        Task {
-                            await model.enableGateway(
-                                artifactURL: URL(fileURLWithPath: artifactPath),
-                                signingPublicKey: URL(fileURLWithPath: publicKeyPath))
-                        }
+                        Task { await model.enableGateway() }
                     } label: {
                         Label("Enable Gateway", systemImage: "power")
                             .frame(maxWidth: .infinity)
                     }
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(artifactPath.isEmpty || publicKeyPath.isEmpty
-                              || model.enablementPhase == .installing
-                              || model.enablementPhase == .starting)
+                    .disabled(model.enablementPhase == .installing
+                              || model.enablementPhase == .starting
+                              || model.enablementPhase == .ready)
 
                     if model.enablementPhase == .installing || model.enablementPhase == .starting {
                         ProgressView()
@@ -111,7 +92,7 @@ struct OverviewView: View {
 
                 switch model.enablementPhase {
                 case .idle: EmptyView()
-                case .installing: Text("Installing verified runtime…").foregroundStyle(.secondary)
+                case .installing: Text("Unpacking embedded runtime…").foregroundStyle(.secondary)
                 case .starting: Text("Starting proxy…").foregroundStyle(.secondary)
                 case .ready: Label("Gateway enabled and running.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 case .failed(let message):
@@ -166,33 +147,5 @@ struct Card<Content: View>: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-struct LabeledField: View {
-    let label: String
-    @Binding var path: String
-    let key: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            HStack {
-                TextField("/path/to/file", text: $path)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout)
-                    .onChange(of: path) { _, newValue in
-                        UserDefaults.standard.set(newValue, forKey: key)
-                    }
-                Button("Browse…") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = true
-                    panel.canChooseDirectories = false
-                    if panel.runModal() == .OK, let url = panel.url {
-                        path = url.path
-                    }
-                }
-            }
-        }
     }
 }
