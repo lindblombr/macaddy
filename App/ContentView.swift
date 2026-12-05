@@ -11,6 +11,7 @@ struct ContentView: View {
             List(selection: $panel) {
                 Label("Overview", systemImage: "gauge.with.dots.needle.67percent").tag(Panel.overview)
                 Label("Listeners & Routes", systemImage: "network").tag(Panel.listeners)
+                Label("TLS", systemImage: "lock.shield").tag(Panel.tls)
                 Label("History", systemImage: "clock.arrow.circlepath").tag(Panel.history)
                 Label("Logs", systemImage: "text.alignleft").tag(Panel.logs)
             }
@@ -19,6 +20,7 @@ struct ContentView: View {
             switch panel {
             case .overview, .none: OverviewView(model: model)
             case .listeners: ListenersView(model: model)
+            case .tls: TLSView(model: model)
             case .history: HistoryView(model: model)
             case .logs: LogsView(model: model)
             }
@@ -26,5 +28,5 @@ struct ContentView: View {
         .frame(minWidth: 860, minHeight: 560)
     }
 
-    enum Panel: Hashable { case overview, listeners, history, logs }
+    enum Panel: Hashable { case overview, listeners, tls, history, logs }
 }

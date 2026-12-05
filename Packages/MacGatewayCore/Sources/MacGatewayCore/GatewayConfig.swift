@@ -5,9 +5,32 @@ import Foundation
 /// One config per machine (SPEC §12.4).
 public struct GatewayConfig: Codable, Sendable, Equatable {
     public var listeners: [Listener]
+    /// M3: ACME account settings (SPEC TLS-1/TLS-5). Nil = no automatic certs.
+    public var acme: ACMEConfig?
+    /// M3: DNS provider credentials for DNS-01 (SPEC TLS-2; reused by DDNS in M6).
+    public var dnsProvider: DNSProviderConfig?
 
-    public init(listeners: [Listener] = []) {
+    public init(listeners: [Listener] = [], acme: ACMEConfig? = nil,
+                dnsProvider: DNSProviderConfig? = nil) {
         self.listeners = listeners
+        self.acme = acme
+        self.dnsProvider = dnsProvider
+    }
+
+    private enum CodingKeys: String, CodingKey { case listeners, acme, dnsProvider }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        listeners = try c.decodeIfPresent([Listener].self, forKey: .listeners) ?? []
+        acme = try c.decodeIfPresent(ACMEConfig.self, forKey: .acme)
+        dnsProvider = try c.decodeIfPresent(DNSProviderConfig.self, forKey: .dnsProvider)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(listeners, forKey: .listeners)
+        try c.encodeIfPresent(acme, forKey: .acme)
+        try c.encodeIfPresent(dnsProvider, forKey: .dnsProvider)
     }
 
     /// Default model for one-click enablement (OC-1): one plain-HTTP listener
@@ -30,10 +53,42 @@ public struct Listener: Codable, Sendable, Identifiable, Equatable {
     public var port: Int
     public var vhosts: [VHost]
 
-    public init(id: UUID = UUID(), port: Int, vhosts: [VHost] = []) {
+    // MARK: M3 TLS (SPEC L-3, TLS-1). Optional → M1/M2 persisted JSON decodes
+    // unchanged. `tlsMode` nil == .plainHTTP for back-compat.
+    public var tlsMode: ListenerTLSMode?
+    /// ACME account email override for this listener (else global).
+    public var acmeEmail: String?
+
+    public init(id: UUID = UUID(), port: Int,
+                tlsMode: ListenerTLSMode? = nil, acmeEmail: String? = nil,
+                vhosts: [VHost] = []) {
         self.id = id
         self.port = port
         self.vhosts = vhosts
+        self.tlsMode = tlsMode
+        self.acmeEmail = acmeEmail
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, port, vhosts, tlsMode, acmeEmail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        port = try c.decode(Int.self, forKey: .port)
+        vhosts = try c.decodeIfPresent([VHost].self, forKey: .vhosts) ?? []
+        tlsMode = try c.decodeIfPresent(ListenerTLSMode.self, forKey: .tlsMode)
+        acmeEmail = try c.decodeIfPresent(String.self, forKey: .acmeEmail)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(port, forKey: .port)
+        try c.encode(vhosts, forKey: .vhosts)
+        try c.encodeIfPresent(tlsMode, forKey: .tlsMode)
+        try c.encodeIfPresent(acmeEmail, forKey: .acmeEmail)
     }
 }
 
@@ -42,11 +97,32 @@ public struct VHost: Codable, Sendable, Identifiable, Equatable {
     /// Host matchers, e.g. ["localhost"] or ["*.example.com"]. Empty = match all hosts.
     public var hosts: [String]
     public var routes: [Route]
+    /// M3: per-vhost TLS override (SPEC TLS-1..TLS-3). Nil = inherit listener.
+    public var tls: VHostTLS?
 
-    public init(id: UUID = UUID(), hosts: [String] = [], routes: [Route] = []) {
+    public init(id: UUID = UUID(), hosts: [String] = [], routes: [Route] = [], tls: VHostTLS? = nil) {
         self.id = id
         self.hosts = hosts
         self.routes = routes
+        self.tls = tls
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, hosts, routes, tls }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        hosts = try c.decodeIfPresent([String].self, forKey: .hosts) ?? []
+        routes = try c.decodeIfPresent([Route].self, forKey: .routes) ?? []
+        tls = try c.decodeIfPresent(VHostTLS.self, forKey: .tls)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(hosts, forKey: .hosts)
+        try c.encode(routes, forKey: .routes)
+        try c.encodeIfPresent(tls, forKey: .tls)
     }
 }
 

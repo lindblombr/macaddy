@@ -302,6 +302,24 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
+    // MARK: - M3 TLS settings (SPEC §5)
+
+    func updateACME(_ acme: ACMEConfig) {
+        config.acme = acme
+        Task { await applyConfig() }
+    }
+
+    func updateDNSProvider(_ provider: DNSProviderConfig) {
+        config.dnsProvider = provider
+        Task { await applyConfig() }
+    }
+
+    func setListenerTLSMode(_ listenerID: UUID, mode: ListenerTLSMode) {
+        guard let idx = config.listeners.firstIndex(where: { $0.id == listenerID }) else { return }
+        config.listeners[idx].tlsMode = mode
+        Task { await applyConfig() }
+    }
+
     // MARK: - History (CF-5)
 
     /// Config history snapshots, newest first, with metadata.

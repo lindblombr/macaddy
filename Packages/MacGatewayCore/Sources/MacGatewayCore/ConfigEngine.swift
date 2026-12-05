@@ -21,12 +21,17 @@ public struct ConfigEngine: Sendable {
     /// folded into the route matchers.
     public func render(_ config: GatewayConfig, adminPort: Int) throws -> Data {
         var servers: [String: Any] = [:]
+        var automationPolicies: [[String: Any]] = []
+        var loadedCertificates: [[String: Any]] = []
 
         for (index, listener) in config.listeners.enumerated() {
             guard (1...65535).contains(listener.port) else {
                 throw ConfigError.invalidListenerPort(listener.port)
             }
             var routes: [[String: Any]] = []
+            var tlsConnectionPolicies: [[String: Any]] = []
+            let tlsMode = listener.tlsMode ?? .plainHTTP
+
             for vhost in listener.vhosts {
                 for route in vhost.routes {
                     guard !route.upstreams.isEmpty else {
@@ -34,23 +39,155 @@ public struct ConfigEngine: Sendable {
                     }
                     routes.append(contentsOf: try Self.renderRoute(route, vhostHosts: vhost.hosts))
                 }
+
+                // M3: per-vhost TLS handling.
+                let vhostTLS = vhost.tls ?? VHostTLS(mode: tlsMode == .automaticHTTPS ? .automatic : .none)
+                if tlsMode == .automaticHTTPS && vhostTLS.mode == .automatic {
+                    // Collect subjects for the ACME automation policy.
+                    let subjects = vhost.hosts.isEmpty ? ["_"] : vhost.hosts
+                    try Self.addAutomationPolicy(
+                        &automationPolicies, subjects: subjects,
+                        config: config, vhost: vhost, vhostTLS: vhostTLS)
+                }
+
+                // mTLS client auth (SPEC TLS-6) attaches to the server's
+                // tls_connection_policies via SNI.
+                if let clientCA = vhostTLS.clientCAFile, !clientCA.isEmpty,
+                   let mode = vhostTLS.clientAuthMode {
+                    for host in vhost.hosts {
+                        tlsConnectionPolicies.append([
+                            "match": ["sni": [host]],
+                            "client_authentication": [
+                                "mode": mode,
+                                "ca": ["provider": "file", "pem_files": [clientCA]],
+                            ],
+                        ])
+                    }
+                }
             }
             if routes.isEmpty {
                 throw ConfigError.noRoutes(listenerPort: listener.port)
             }
-            servers["srv\(index)"] = ["listen": [":\(listener.port)"], "routes": routes]
+
+            var server: [String: Any] = ["listen": [":\(listener.port)"], "routes": routes]
+            if tlsMode == .automaticHTTPS {
+                // Explicit port + automation policy: probed VALID both with
+                // and without automatic_https.disable. We disable it because
+                // our listeners may be on non-443 ports and we don't want
+                // Caddy auto-creating an :80 redirect server we didn't ask for.
+                server["automatic_https"] = ["disable": true]
+            }
+            if !tlsConnectionPolicies.isEmpty {
+                server["tls_connection_policies"] = tlsConnectionPolicies + [[:]]
+            }
+            servers["srv\(index)"] = server
+        }
+
+        // Manual-cert listener support: if any listener is manualHTTPS, the
+        // listener's first vhost must carry cert/key. Rendered into
+        // apps.tls.certificates.load_files + a catch-all connection policy.
+        for (index, listener) in config.listeners.enumerated() where listener.tlsMode == .manualHTTPS {
+            guard let vhost = listener.vhosts.first,
+                  let tls = vhost.tls, tls.mode == .manual,
+                  let cert = tls.certFile, let key = tls.keyFile else {
+                throw ConfigError.missingManualCert
+            }
+            loadedCertificates.append([
+                "certificate": cert, "key": key, "tags": ["manual\(index)"],
+            ])
+            if var server = servers["srv\(index)"] as? [String: Any] {
+                var policies: [[String: Any]] = [
+                    ["match": ["sni": vhost.hosts],
+                     "certificate_selection": ["any_tag": ["manual\(index)"]]],
+                    [:],
+                ]
+                if let existing = server["tls_connection_policies"] as? [[String: Any]] {
+                    policies.insert(contentsOf: existing, at: 0)
+                }
+                server["tls_connection_policies"] = policies
+                servers["srv\(index)"] = server
+            }
+        }
+
+        var apps: [String: Any] = ["http": ["servers": servers]]
+        var tlsApp: [String: Any] = [:]
+        if !automationPolicies.isEmpty {
+            tlsApp["automation"] = ["policies": automationPolicies]
+        }
+        if !loadedCertificates.isEmpty {
+            tlsApp["certificates"] = ["load_files": loadedCertificates]
+        }
+        if !tlsApp.isEmpty {
+            apps["tls"] = tlsApp
         }
 
         let json: [String: Any] = [
             "admin": ["listen": "127.0.0.1:\(adminPort)"],
             "logging": ["logs": ["default": ["level": "INFO"]]],
-            "apps": ["http": ["servers": servers]],
+            "apps": apps,
         ]
         // NOTE: no "storage" key in M1. Caddy's default storage is fine;
         // an explicit raw storage module is rejected without a 'module' key
         // (caught by tests 2026-12-05). ACME cert storage lands in M3.
 
         return try Self.serialized(json)
+    }
+
+    /// Build (or merge) an ACME automation policy for a vhost's subjects.
+    /// Guards against the cryptic Caddy failures we probed:
+    /// - empty email → "email must be set" style provision errors
+    /// - wildcard subject without DNS-01 → HTTP-01 cannot issue wildcards
+    /// - DNS-01 without a configured provider/token → provision error
+    static func addAutomationPolicy(
+        _ policies: inout [[String: Any]], subjects: [String],
+        config: GatewayConfig, vhost: VHost, vhostTLS: VHostTLS
+    ) throws {
+        guard let acme = config.acme else {
+            throw ConfigError.acmeNotConfigured
+        }
+        let email = acme.email.trimmingCharacters(in: .whitespaces)
+        guard !email.isEmpty else {
+            throw ConfigError.acmeEmailMissing
+        }
+        let usesDNS01 = vhostTLS.forceDNS01 == true
+            || subjects.contains { $0.hasPrefix("*.") || $0.hasPrefix("*.") }
+
+        var issuer: [String: Any] = ["module": "acme", "email": email]
+        if acme.caURL != ACMEConfig.letsEncryptProduction {
+            issuer["ca"] = acme.caURL
+        }
+        if usesDNS01 {
+            guard let provider = config.dnsProvider else {
+                throw ConfigError.dnsProviderMissing
+            }
+            switch provider.kind {
+            case .cloudflare:
+                guard !provider.token.isEmpty else {
+                    throw ConfigError.dnsTokenMissing(provider.kind.rawValue)
+                }
+                // Cloudflare's libdns plugin field is `api_token` (probe-
+                // verified: desec uses `token`, route53 uses keypair fields).
+                issuer["challenges"] = ["dns": ["provider": ["name": "cloudflare", "api_token": provider.token]]]
+            case .desec:
+                guard !provider.token.isEmpty else {
+                    throw ConfigError.dnsTokenMissing(provider.kind.rawValue)
+                }
+                issuer["challenges"] = ["dns": ["provider": ["name": "desec", "token": provider.token]]]
+            case .route53:
+                guard let ak = provider.accessKeyID, !ak.isEmpty,
+                      let sk = provider.secretAccessKey, !sk.isEmpty else {
+                    throw ConfigError.dnsTokenMissing("route53")
+                }
+                var p: [String: Any] = ["name": "route53",
+                                        "access_key_id": ak,
+                                        "secret_access_key": sk]
+                if let region = provider.region, !region.isEmpty { p["region"] = region }
+                issuer["challenges"] = ["dns": ["provider": p]]
+            }
+        }
+
+        // One policy per subject set (Caddy groups by subjects).
+        policies.append(["subjects": subjects, "issuers": [issuer]])
     }
 
     /// Render one model route → 1 or 2 Caddy route entries.
@@ -267,11 +404,17 @@ public struct ConfigEngine: Sendable {
     }
 }
 
-public enum ConfigError: Error, LocalizedError {
+public enum ConfigError: Error, LocalizedError, Equatable {
     case invalidListenerPort(Int)
     case emptyUpstreams(vhostID: UUID, routeID: UUID)
     case noRoutes(listenerPort: Int)
     case invalidCIDR(String)
+    // M3 TLS
+    case acmeNotConfigured
+    case acmeEmailMissing
+    case dnsProviderMissing
+    case dnsTokenMissing(String)
+    case missingManualCert
 
     public var errorDescription: String? {
         switch self {
@@ -283,6 +426,16 @@ public enum ConfigError: Error, LocalizedError {
             return "Listener on port \(port) has no routes — add a virtual host with at least one route."
         case .invalidCIDR(let cidr):
             return "Invalid CIDR in IP filter: \(cidr)."
+        case .acmeNotConfigured:
+            return "This listener uses automatic HTTPS but ACME is not configured. Set up Let's Encrypt in TLS settings first."
+        case .acmeEmailMissing:
+            return "ACME requires an account email. Add one in TLS settings."
+        case .dnsProviderMissing:
+            return "DNS-01 challenge selected (wildcard host or forced) but no DNS provider is configured. Add one in TLS settings."
+        case .dnsTokenMissing(let provider):
+            return "DNS provider \(provider) is missing credentials. Add the token/keys in TLS settings."
+        case .missingManualCert:
+            return "Manual HTTPS listener requires a certificate and key file on its first virtual host."
         }
     }
 }
