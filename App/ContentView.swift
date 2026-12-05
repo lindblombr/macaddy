@@ -15,6 +15,7 @@ struct ContentView: View {
                 Label("DDNS", systemImage: "globe.americas").tag(Panel.ddns)
                 Label("Authentication", systemImage: "person.badge.key").tag(Panel.auth)
                 Label("Activity", systemImage: "waveform.path.ecg").tag(Panel.activity)
+                Label("Metrics", systemImage: "chart.xyaxis.line").tag(Panel.metrics)
                 Label("Doctor", systemImage: "stethoscope").tag(Panel.doctor)
                 Label("History", systemImage: "clock.arrow.circlepath").tag(Panel.history)
                 Label("Logs", systemImage: "text.alignleft").tag(Panel.logs)
@@ -28,6 +29,7 @@ struct ContentView: View {
             case .ddns: DDNSView(model: model)
             case .auth: AuthenticationView(model: model)
             case .activity: ActivityView(model: model)
+            case .metrics: MetricsView(model: model)
             case .doctor: DoctorView(model: model)
             case .history: HistoryView(model: model)
             case .logs: LogsView(model: model)
@@ -45,5 +47,5 @@ struct ContentView: View {
         }
     }
 
-    enum Panel: Hashable { case overview, listeners, tls, ddns, auth, activity, doctor, history, logs }
+    enum Panel: Hashable { case overview, listeners, tls, ddns, auth, activity, metrics, doctor, history, logs }
 }

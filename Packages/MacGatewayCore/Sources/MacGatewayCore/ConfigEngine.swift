@@ -28,7 +28,15 @@ public struct ConfigEngine: Sendable {
     /// certs persist where the app wants them (SPEC §3 certsDir; probe-
     /// verified shape {"module": "file_system", "root": …}). Nil = Caddy
     /// default storage.
-    public func render(_ config: GatewayConfig, adminPort: Int, storageRoot: URL? = nil) throws -> Data {
+    ///
+    /// accessLogURL: when set, EVERY server gets a per-server JSON access
+    /// logger writing to this file (probe-verified shape 2026-12-05:
+    /// server.logs.default_logger_name + app logging.logs with
+    /// include/exclude http.log.access.*). Records carry ts/status/duration/
+    /// request.{host,uri,method} — the raw material for per-vhost/route
+    /// metrics. Nil = no access logging (tests).
+    public func render(_ config: GatewayConfig, adminPort: Int, storageRoot: URL? = nil,
+                       accessLogURL: URL? = nil) throws -> Data {
         var servers: [String: Any] = [:]
         var automationPolicies: [[String: Any]] = []
         var loadedCertificates: [[String: Any]] = []
@@ -59,7 +67,7 @@ public struct ConfigEngine: Sendable {
                 let redirectServer: [String: Any] = [
                     "listen": [":\(listener.port)"], "routes": routes,
                 ]
-                servers["srv\(index)"] = redirectServer
+                servers["srv\(index)"] = try Self.attachAccessLog(redirectServer, accessLogURL: accessLogURL)
                 continue
             }
 
@@ -130,7 +138,7 @@ public struct ConfigEngine: Sendable {
             if !tlsConnectionPolicies.isEmpty {
                 server["tls_connection_policies"] = tlsConnectionPolicies + [[:]]
             }
-            servers["srv\(index)"] = server
+            servers["srv\(index)"] = try Self.attachAccessLog(server, accessLogURL: accessLogURL)
         }
 
         // Manual-cert listener support: if any listener is manualHTTPS, the
@@ -184,6 +192,23 @@ public struct ConfigEngine: Sendable {
             "logging": ["logs": ["default": ["level": "INFO"]]],
             "apps": apps,
         ]
+        // M7: per-server JSON access logs (probe-verified shape 2026-12-05).
+        // The default logger excludes http.log.access.*; our access logger
+        // includes them and writes JSON to accessLogURL. Records carry
+        // ts/status/duration/request.{host,uri,method} for per-vhost/route
+        // metrics aggregation.
+        if let accessLogURL {
+            var logging = json["logging"] as? [String: Any] ?? [:]
+            var logs = logging["logs"] as? [String: Any] ?? [:]
+            logs["default"] = ["level": "INFO", "exclude": ["http.log.access.access"]]
+            logs["access"] = [
+                "writer": ["output": "file", "filename": accessLogURL.path],
+                "encoder": ["format": "json"],
+                "include": ["http.log.access.access"],
+            ]
+            logging["logs"] = logs
+            json["logging"] = logging
+        }
         // M3: ACME cert storage. file_system module with an explicit root
         // (probe-verified shape 2026-12-05). Nil storageRoot → Caddy default.
         if let storageRoot {
@@ -191,6 +216,17 @@ public struct ConfigEngine: Sendable {
         }
 
         return try Self.serialized(json)
+    }
+
+    /// Attach the per-server access logger reference (probe-verified shape
+    /// 2026-12-05: server.logs.default_logger_name = "access"). No-op when
+    /// accessLogURL is nil.
+    static func attachAccessLog(_ server: [String: Any],
+                                accessLogURL: URL?) throws -> [String: Any] {
+        guard accessLogURL != nil else { return server }
+        var s = server
+        s["logs"] = ["default_logger_name": "access"]
+        return s
     }
 
     /// Build (or merge) an ACME automation policy for a vhost's subjects.

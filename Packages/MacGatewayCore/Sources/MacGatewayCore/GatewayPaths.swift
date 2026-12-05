@@ -37,6 +37,10 @@ public struct GatewayPaths: Sendable {
     public var caddyConfig: URL { configDir.appendingPathComponent("caddy.json") }
     /// Activity log (M5): JSONL, append-only.
     public var activityLog: URL { logsDir.appendingPathComponent("activity.jsonl") }
+    /// HTTP access log (M7): Caddy JSON access records, tailed for metrics.
+    public var accessLog: URL { logsDir.appendingPathComponent("access.log") }
+    /// PID file for the running proxy child (orphan-reap, see ProxyRuntime).
+    public var caddyPID: URL { configDir.appendingPathComponent("caddy.pid") }
 
     public func ensureDirectories() throws {
         for dir in [root, runtimeDir, configDir, historyDir, logsDir, certsDir, stagingDir] {

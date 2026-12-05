@@ -250,7 +250,8 @@ final class GatewayAppModel {
             }
         }
         runtime = rt
-        let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir)
+        let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir,
+                                      accessLogURL: paths.accessLog)
         try await rt.start(configJSON: json)
         // Seed the rollback baseline: what we just started is what the next
         // bad edit should revert to (CF-4).
@@ -310,7 +311,8 @@ final class GatewayAppModel {
         persistModel()
         if let rt = runtime, await rt.isRunning {
             do {
-                let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir)
+                let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir,
+                                      accessLogURL: paths.accessLog)
                 try await rt.reload(configJSON: json)
             } catch {
                 problems.append("Rollback reload failed: \(error.localizedDescription)")
@@ -338,7 +340,8 @@ final class GatewayAppModel {
     func restartRuntime() async {
         guard let rt = runtime else { return }
         do {
-            let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir)
+            let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir,
+                                      accessLogURL: paths.accessLog)
             try await rt.restart(configJSON: json)
             do { try store.snapshotConfig(json, summary: "restarted") } catch {
                 problems.append("History snapshot failed: \(error.localizedDescription)")
@@ -399,7 +402,8 @@ final class GatewayAppModel {
             return
         }
         do {
-            let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir)
+            let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir,
+                                      accessLogURL: paths.accessLog)
             let outcome = try await engine.validate(json)
             guard outcome.valid else {
                 problems.append(contentsOf: outcome.errors)
@@ -779,6 +783,60 @@ final class GatewayAppModel {
            let text = String(data: data, encoding: .utf8) {
             metricsSnapshot = MetricsParser().parse(text)
         }
+    }
+
+    // MARK: - M7: access-log metrics (per vhost/route)
+
+    /// Aggregated per-(vhost, route) buckets from the HTTP access log, plus
+    /// global status-class totals. Refreshed by the Metrics panel.
+    private(set) var accessBuckets: [AccessLogMetrics.Bucket] = []
+    private(set) var globalStatusCounts: [String: Int] = [:]
+    private(set) var accessMetricsLoading = false
+
+    /// Tail the access log (last `maxLines` lines) and aggregate by
+    /// vhost/route against the CURRENT model. Cheap: the log is capped and
+    /// we only read the tail.
+    func refreshAccessMetrics(maxLines: Int = 5000) {
+        accessMetricsLoading = true
+        defer { accessMetricsLoading = false }
+        let url = paths.accessLog
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            accessBuckets = []
+            globalStatusCounts = [:]
+            return
+        }
+        defer { try? handle.close() }
+        // Seek to ~2MB from the end (records are ~300-600 bytes; generous).
+        let size = (try? handle.seekToEnd()) ?? 0
+        let start = size > 2_000_000 ? size - 2_000_000 : 0
+        try? handle.seek(toOffset: start)
+        let data = handle.readDataToEndOfFile()
+        guard let text = String(data: data, encoding: .utf8) else { return }
+        var lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        // Drop a potentially-truncated first line from the mid-file seek.
+        if start > 0, lines.count > 1 { lines.removeFirst() }
+        if lines.count > maxLines { lines = Array(lines.suffix(maxLines)) }
+
+        let parser = AccessLogMetrics()
+        let records = parser.parse(lines: lines)
+        accessBuckets = parser.aggregate(records, config: config)
+        globalStatusCounts = parser.globalStatusCounts(records)
+        accessTimeline = Self.buildTimeline(records)
+    }
+
+    /// Per-minute status-class counts over the tailed window (for the
+    /// requests-over-time chart). Newest last.
+    private(set) var accessTimeline: [(minute: Date, counts: [String: Int])] = []
+
+    static func buildTimeline(_ records: [AccessLogMetrics.Record])
+        -> [(minute: Date, counts: [String: Int])] {
+        let cal = Calendar.current
+        var byMinute: [Date: [String: Int]] = [:]
+        for r in records {
+            let minute = cal.dateInterval(of: .minute, for: r.timestamp)?.start ?? r.timestamp
+            byMinute[minute, default: [:]][r.statusClass, default: 0] += 1
+        }
+        return byMinute.sorted { $0.key < $1.key }.map { (minute: $0.key, counts: $0.value) }
     }
 
     func removeAuthProvider(_ id: UUID) {

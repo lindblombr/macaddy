@@ -42,11 +42,17 @@ public actor ProxyRuntime {
     /// Where the "last applied config" lives (rollback reference, CF-3).
     /// Injected for tests; defaults to the live app-support path.
     private let configURL: URL
+    /// PID file for stale-child reaping (orphan fix). Written on launch with
+    /// the child PID; a subsequent launch reaps whatever PID it names before
+    /// binding. Injected for tests.
+    private let pidFileURL: URL
 
-    public init(binaryURL: URL, adminPort: Int, configURL: URL? = nil) {
+    public init(binaryURL: URL, adminPort: Int, configURL: URL? = nil,
+                pidFileURL: URL? = nil) {
         self.binaryURL = binaryURL
         self.adminPort = adminPort
         self.configURL = configURL ?? GatewayPaths.live.caddyConfig
+        self.pidFileURL = pidFileURL ?? GatewayPaths.live.caddyPID
     }
 
     public var isRunning: Bool {
@@ -109,6 +115,13 @@ public actor ProxyRuntime {
     // MARK: - Process plumbing
 
     private func launchProcess() throws {
+        // Reap any stale child from a previous app instance BEFORE binding.
+        // Covers crashes, SIGKILL, and relaunch races that the in-process
+        // signal handler can't (probe-verified: orphaned Caddys accumulated
+        // on :8443/:8080 across relaunches because SO_REUSEPORT let them all
+        // bind and the old ones never died).
+        Self.reapStaleChildIfNeeded(pidFileURL: pidFileURL, binaryURL: binaryURL)
+
         let process = Process()
         process.executableURL = binaryURL
         process.arguments = ["run", "--config", configURL.path]
@@ -136,6 +149,49 @@ public actor ProxyRuntime {
 
         try process.run()
         self.process = process
+        // Record the child PID so a future instance can reap us if this app
+        // dies without running its signal handler / termination path.
+        try? String(process.processIdentifier).write(to: pidFileURL,
+                                                      atomically: true, encoding: .utf8)
+    }
+
+    /// Reap a stale proxy child named in the PID file (orphan fix). Safety:
+    /// only signal a PID that is STILL our proxy binary (verified via
+    /// proc_pidpath) so a recycled PID can never be killed by accident.
+    /// SIGTERM, brief grace, then SIGKILL.
+    static func reapStaleChildIfNeeded(pidFileURL: URL, binaryURL: URL? = nil,
+                                       graceSeconds: Double = 2) {
+        guard let text = try? String(contentsOf: pidFileURL, encoding: .utf8),
+              let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              pid > 0 else { return }
+        // Never reap ourselves.
+        if pid == getpid() { return }
+        // Safety: only reap a PID whose executable is still our proxy binary.
+        if let binaryURL {
+            guard let execPath = Self.processExecutablePath(pid: pid),
+                  execPath == binaryURL.path else { return }
+        }
+        kill(pid, SIGTERM)
+        let deadline = Date().addingTimeInterval(graceSeconds)
+        while Date() < deadline {
+            if kill(pid, 0) != 0 { break } // gone
+            usleep(50_000)
+        }
+        if kill(pid, 0) == 0 {
+            kill(pid, SIGKILL)
+        }
+        try? FileManager.default.removeItem(at: pidFileURL)
+    }
+
+    /// Resolve a PID's executable path (for stale-PID safety checks).
+    static func processExecutablePath(pid: Int32) -> String? {
+        var buf = [CChar](repeating: 0, count: 4096)
+        let rc = proc_pidpath(pid, &buf, UInt32(buf.count))
+        guard rc > 0 else { return nil }
+        // Truncate at the NUL, then decode (avoids deprecated init(cString:)).
+        let end = buf.firstIndex(of: 0) ?? buf.endIndex
+        let bytes = buf[buf.startIndex..<end].map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private func terminateProcess() {
