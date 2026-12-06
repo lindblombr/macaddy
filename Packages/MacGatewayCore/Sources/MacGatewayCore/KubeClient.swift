@@ -57,7 +57,27 @@ final class KubeSessionDelegate: NSObject, URLSessionDelegate, @unchecked Sendab
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+        let method = challenge.protectionSpace.authenticationMethod
+
+        // Client-certificate challenge (mTLS): the API server asked for OUR
+        // cert. This is a SEPARATE challenge from server trust — bug fix
+        // 2026-12-06 ("403 system:anonymous"): the delegate only handled the
+        // server-trust challenge, so this one fell through to default handling
+        // and the request went out with NO client identity. kubeconfig
+        // client-certificate-data/key-data are the credential; present it here.
+        if method == NSURLAuthenticationMethodClientCertificate {
+            if let identity {
+                completionHandler(.useCredential,
+                                  URLCredential(identity: identity, certificates: nil, persistence: .forSession))
+            } else {
+                // No identity available: proceed anonymous; the API's typed
+                // 403/401 names the cause (fail-visible, not fail-silent).
+                completionHandler(.performDefaultHandling, nil)
+            }
+            return
+        }
+
+        guard method == NSURLAuthenticationMethodServerTrust,
               let serverTrust = challenge.protectionSpace.serverTrust else {
             completionHandler(.performDefaultHandling, nil)
             return
@@ -81,13 +101,9 @@ final class KubeSessionDelegate: NSObject, URLSessionDelegate, @unchecked Sendab
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        // Present the client identity if we have one; anonymous otherwise
-        // (the API server will answer 401/403, which surfaces typed).
-        if let identity {
-            completionHandler(.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
-        } else {
-            completionHandler(.useCredential, URLCredential(trust: serverTrust))
-        }
+        // Server trust validated against the kubeconfig CA: accept. The client
+        // identity is presented in the client-certificate challenge above.
+        completionHandler(.useCredential, URLCredential(trust: serverTrust))
     }
 }
 
