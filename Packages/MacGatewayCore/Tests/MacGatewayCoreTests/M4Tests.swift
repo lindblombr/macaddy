@@ -35,6 +35,22 @@ struct M4RenderTests {
         return (servers["srv0"] as! [String: Any])["routes"] as! [[String: Any]]
     }
 
+    /// Find the first route whose path match contains the given pattern.
+    /// Robust to route reordering (the single-provider login redirect shifts
+    /// indices), unlike raw rs[n] access.
+    func route(matchingPath path: String, in routes: [[String: Any]]) throws -> [String: Any] {
+        for r in routes {
+            let match = r["match"] as? [[String: Any]] ?? []
+            for m in match {
+                if let paths = m["path"] as? [String], paths.contains(path) {
+                    return r
+                }
+            }
+        }
+        throw NSError(domain: "test", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "no route matches \(path)"])
+    }
+
     @Test("google provider renders oauth identity with driver google")
     func googleProvider() throws {
         let data = try engine.render(baseConfig(), adminPort: 19090)
@@ -164,11 +180,12 @@ struct M4RenderTests {
     func routeGate() throws {
         let data = try engine.render(baseConfig(), adminPort: 19090)
         let rs = try routes(data)
-        // M4 fix (2026-12-06): routes[0] is the portal route (login path),
-        // routes[1] is the protected route. The protected route must carry the
+        // M4 fix (2026-12-06): the protected route must carry the
         // `authorization` handler (policy gate) — NOT `authenticator` (portal
-        // UI), which 404'd non-portal paths.
-        let protectedHandle = rs[1]["handle"] as! [[String: Any]]
+        // UI), which 404'd non-portal paths. Found by path (single-provider
+        // redirect route shifts indices).
+        let protected = try route(matchingPath: "/*", in: rs)
+        let protectedHandle = protected["handle"] as! [[String: Any]]
         #expect(protectedHandle.first?["handler"] as? String == "authorization")
     }
 
@@ -176,15 +193,14 @@ struct M4RenderTests {
     func portalRoute() throws {
         let data = try engine.render(baseConfig(), adminPort: 19090)
         let rs = try routes(data)
-        // routes[0] = portal route matching the policy's auth url (default /login).
-        let match = rs[0]["match"] as! [[String: Any]]
-        let path = (match[0]["path"] as! [String]).first ?? ""
-        #expect(path.hasPrefix("/login"))
+        // The portal route (found by /oauth2/* — unique to it).
+        let portal = try route(matchingPath: "/oauth2/*", in: rs)
+        let match = portal["match"] as! [[String: Any]]
+        let paths = match[0]["path"] as! [String]
         // CRITICAL: the route must ALSO match /oauth2/* — the authenticator
         // serves provider login initiation + callbacks from that namespace;
         // without it /oauth2/<provider> matches no route → bare 401 (the
         // dead-ended login flow reported 2026-12-06).
-        let paths = match[0]["path"] as! [String]
         #expect(paths.contains("/oauth2/*"), "portal route must match /oauth2/*")
         // The login page references assets at the ROOT (/assets/..., /favicon),
         // not under /login. go-authcrunch serves those namespaces from the
@@ -195,7 +211,7 @@ struct M4RenderTests {
         #expect(paths.contains("/favicon*"), "portal route must match /favicon*")
         #expect(paths.contains("/logout"), "portal route must match /logout")
         // Its handle is a subroute wrapping the authenticator (portal UI).
-        let outer = rs[0]["handle"] as! [[String: Any]]
+        let outer = portal["handle"] as! [[String: Any]]
         #expect(outer.first?["handler"] as? String == "subroute")
         let inner = outer[0]["routes"] as! [[String: Any]]
         let ih = inner[0]["handle"] as! [[String: Any]]
@@ -203,13 +219,79 @@ struct M4RenderTests {
         #expect(ih.first?["portal_name"] as? String == "gw-portal")
     }
 
+    @Test("single-provider portal auto-redirects the login path to the provider")
+    func singleProviderAutoRedirect() throws {
+        // caddy-security always renders a provider chooser (auto_redirect_url
+        // is a dead field). With exactly one provider, the engine must skip the
+        // chooser: a static_response route redirects /login -> /oauth2/<realm>
+        // preserving the query (redirect_url). It must WIN the match, so it
+        // precedes the portal route.
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let rs = try routes(data)
+        let redirectRoute = try route(matchingPath: "/login", in: rs)
+        let handle = redirectRoute["handle"] as! [[String: Any]]
+        let inner = handle[0]["routes"] as! [[String: Any]]
+        let resp = inner[0]["handle"] as! [[String: Any]]
+        #expect(resp[0]["handler"] as? String == "static_response")
+        #expect(resp[0]["status_code"] as? Int == 302)
+        let headers = resp[0]["headers"] as! [String: [String]]
+        // baseConfig's single provider is named "google" (realm falls back to name).
+        #expect(headers["Location"]?.first?.hasPrefix("/oauth2/google") == true,
+                "login must redirect to the single provider")
+        #expect(headers["Location"]?.first?.contains("{http.request.uri.query}") == true,
+                "redirect must preserve the query string (redirect_url)")
+        // The redirect must come BEFORE the portal route (so it wins /login).
+        func hasPath(_ p: String) -> Bool {
+            rs.contains { r in
+                let match = (r["match"] as? [[String: Any]]) ?? []
+                return match.contains { ($0["path"] as? [String])?.contains(p) == true }
+            }
+        }
+        let redirectIdx = rs.firstIndex { r in
+            let match = (r["match"] as? [[String: Any]]) ?? []
+            return match.contains { ($0["path"] as? [String])?.contains("/login") == true }
+        }
+        let portalIdx = rs.firstIndex { r in
+            let match = (r["match"] as? [[String: Any]]) ?? []
+            return match.contains { ($0["path"] as? [String])?.contains("/oauth2/*") == true }
+        }
+        #expect(redirectIdx != nil && portalIdx != nil && redirectIdx! < portalIdx!,
+                "login redirect route must precede the portal route")
+        #expect(hasPath("/login") && hasPath("/oauth2/*"))
+        // The chooser portal route is still present (for assets/oauth2/etc.).
+        let portal = try route(matchingPath: "/oauth2/*", in: rs)
+        let portalPaths = (portal["match"] as! [[String: Any]])[0]["path"] as! [String]
+        #expect(portalPaths.contains("/assets/*"))
+    }
+
+    @Test("multi-provider portal keeps the chooser (no login redirect route)")
+    func multiProviderKeepsChooser() throws {
+        var cfg = baseConfig()
+        cfg.auth?.providers.append(
+            IdentityProvider(name: "github", driver: .generic, clientID: "gid",
+                             clientSecret: "gsec", metadataURL: "https://example.com/.well-known/openid-configuration"))
+        cfg.auth?.portal.providerNames.append("github")
+        let data = try engine.render(cfg, adminPort: 19090)
+        let rs = try routes(data)
+        // No static_response login-redirect route may exist; the login path
+        // must be served by the authenticator portal route.
+        let login = try route(matchingPath: "/login*", in: rs)
+        let handle = login["handle"] as! [[String: Any]]
+        let inner = handle[0]["routes"] as! [[String: Any]]
+        let ih = inner[0]["handle"] as! [[String: Any]]
+        #expect(ih.first?["handler"] as? String == "authenticator",
+                "multi-provider portal must render the chooser, not auto-redirect")
+    }
+
     @Test("route.auth = .none opts the route out of the gate")
     func routeOptOut() throws {
         // Explicit RouteAuth.none — a bare .none would resolve to Optional.none.
         let data = try engine.render(baseConfig(routeAuth: RouteAuth.none), adminPort: 19090)
         let rs = try routes(data)
-        // The protected route (after the portal route) must NOT be gated.
-        let handle = rs[1]["handle"] as! [[String: Any]]
+        // The protected route must NOT be gated. Found by path (auth-enabled
+        // configs also render portal/redirect routes).
+        let protected = try route(matchingPath: "/*", in: rs)
+        let handle = protected["handle"] as! [[String: Any]]
         #expect(handle.first?["handler"] as? String != "authorization")
     }
 

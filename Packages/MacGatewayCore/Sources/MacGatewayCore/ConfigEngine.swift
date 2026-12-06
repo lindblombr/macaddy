@@ -164,6 +164,16 @@ public struct ConfigEngine: Sendable {
             // to no match and was served unauthenticated.
             if let auth = config.auth, auth.isEnabled {
                 let loginPath = auth.policy.authURLPath.isEmpty ? "/login" : auth.policy.authURLPath
+                // Single-provider auto-redirect: caddy-security always renders
+                // a provider chooser (its auto_redirect_url UI field is defined
+                // but never consumed — probe-verified 2026-12-06). When the
+                // portal has exactly ONE provider, skip the chooser: serve the
+                // login path as a redirect straight to /oauth2/<realm>,
+                // preserving the query string (which carries redirect_url).
+                // The realm is `realm ?? name` (ConfigEngine providersJSON);
+                // the /oauth2/ path is case-sensitive and must match it.
+                let singleProviderRealm: String? =
+                    auth.providers.count == 1 ? (auth.providers[0].realm ?? auth.providers[0].name) : nil
                 let portalRoute: [String: Any] = [
                     "match": [["path": ["\(loginPath)*", "/oauth2/*", "/assets/*", "/favicon*", "/logout"]]],
                     "handle": [[
@@ -173,7 +183,27 @@ public struct ConfigEngine: Sendable {
                         ]],
                     ]],
                 ]
+                // Insert the portal route FIRST, then the single-provider
+                // redirect at index 0 so the redirect WINS the match for the
+                // exact login path (routes are evaluated in order; the redirect
+                // matches "/login" exactly, the portal matches "/login*").
                 routes.insert(portalRoute, at: 0)
+                if let realm = singleProviderRealm, !realm.isEmpty {
+                    let loginRedirectRoute: [String: Any] = [
+                        "match": [["path": ["\(loginPath)", "\(loginPath)/*"]]],
+                        "handle": [[
+                            "handler": "subroute",
+                            "routes": [[
+                                "handle": [[
+                                    "handler": "static_response",
+                                    "status_code": 302,
+                                    "headers": ["Location": ["/oauth2/\(realm)?{http.request.uri.query}"]],
+                                ]],
+                            ]],
+                        ]],
+                    ]
+                    routes.insert(loginRedirectRoute, at: 0)
+                }
             }
 
             if routes.isEmpty {
