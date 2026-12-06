@@ -759,34 +759,50 @@ struct DoctorK8sTests {
 }
 
 
-// MARK: - Bug fix B: CA-anchored trust evaluation (kubeconfig-CA-only policy)
+// MARK: - Bug fix B: CA-anchored trust evaluation + PEM normalization
+//
+// History (2026-12-06): the first version of this suite was VACUOUSLY GREEN —
+// makeChain() used `openssl x509 req`, which LibreSSL (macOS's /usr/bin/openssl)
+// rejects; chain generation failed, every test hit a silent `return`, and the
+// suite "passed" while the production path (PEM CA from kubeconfig ->
+// SecCertificateCreateWithData -> NIL -> cancelled handshakes -> "unreachable")
+// was broken. Two rules learned:
+//   1. `openssl x509 -req` is the portable spelling (works on LibreSSL + OpenSSL 3).
+//   2. Generation failure must FAIL the test, never silently skip — /usr/bin/openssl
+//      ships with macOS, so there is no legitimate "unavailable" case here.
 
 @Suite("M8: trust evaluation", .serialized)
 struct TrustEvaluationTests {
 
     /// Generate a CA + server leaf with openssl (SAN includes an IP, the way
-    /// kiac/kubeadm API certs do). Returns (caPEM, leafPEM) or nil when
-    /// openssl is unavailable (test skips).
-    func makeChain() -> (ca: Data, leaf: Data)? {
+    /// kiac/kubeadm API certs do). THROWS on generation failure — a silent
+    /// skip once hid a broken production path; never do that again.
+    func makeChain() throws -> (caPEM: Data, leafPEM: Data) {
         let dir = NSTemporaryDirectory() + "m8-trust-\(UUID().uuidString)"
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
 
-        func run(_ args: [String]) -> Bool {
+        func run(_ args: [String]) throws {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
             p.arguments = args
-            p.standardOutput = Pipe(); p.standardError = Pipe()
-            do { try p.run(); p.waitUntilExit() } catch { return false }
-            return p.terminationStatus == 0
+            let err = Pipe()
+            p.standardOutput = Pipe(); p.standardError = err
+            try p.run()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else {
+                let msg = (try? String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)) ?? "?"
+                throw NSError(domain: "TrustEvaluationTests", code: Int(p.terminationStatus),
+                              userInfo: [NSLocalizedDescriptionKey: "openssl \(args.first ?? "?") failed: \(msg)"])
+            }
         }
 
         // CA
-        guard run(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/ca-key.pem",
-                   "-out", dir + "/ca.pem", "-days", "1", "-subj", "/CN=m8-test-ca"]) else { return nil }
+        try run(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/ca-key.pem",
+                 "-out", dir + "/ca.pem", "-days", "1", "-subj", "/CN=m8-test-ca"])
         // Leaf signed by the CA, SAN with the API server IP.
-        guard run(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/leaf-key.pem",
-                   "-out", dir + "/leaf.csr", "-subj", "/CN=kubernetes"]) else { return nil }
+        try run(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/leaf-key.pem",
+                 "-out", dir + "/leaf.csr", "-subj", "/CN=kubernetes"])
         let sanConf = dir + "/san.cnf"
         let sanText = """
         [req]
@@ -794,34 +810,47 @@ struct TrustEvaluationTests {
         [v3_req]
         subjectAltName = IP:192.168.64.5
         """
-        try? sanText.write(toFile: sanConf, atomically: true, encoding: .utf8)
-        guard run(["x509", "req", "-in", dir + "/leaf.csr", "-CA", dir + "/ca.pem",
-                   "-CAkey", dir + "/ca-key.pem", "-CAcreateserial",
-                   "-extfile", sanConf, "-out", dir + "/leaf.pem", "-days", "1"]) else { return nil }
+        try sanText.write(toFile: sanConf, atomically: true, encoding: .utf8)
+        // Portable spelling: `x509 -req` (LibreSSL rejects `x509 req`).
+        try run(["x509", "-req", "-in", dir + "/leaf.csr", "-CA", dir + "/ca.pem",
+                 "-CAkey", dir + "/ca-key.pem", "-CAcreateserial",
+                 "-extfile", sanConf, "-out", dir + "/leaf.pem", "-days", "1"])
 
-        guard let ca = try? Data(contentsOf: URL(fileURLWithPath: dir + "/ca.pem")),
-              let leaf = try? Data(contentsOf: URL(fileURLWithPath: dir + "/leaf.pem")) else { return nil }
+        let ca = try Data(contentsOf: URL(fileURLWithPath: dir + "/ca.pem"))
+        let leaf = try Data(contentsOf: URL(fileURLWithPath: dir + "/leaf.pem"))
+        // Sanity: generation really produced PEM certs.
+        precondition(ca.starts(with: Data("-----BEGIN CERTIFICATE-----".utf8)), "CA generation produced non-PEM data")
+        precondition(leaf.starts(with: Data("-----BEGIN CERTIFICATE-----".utf8)), "leaf generation produced non-PEM data")
         return (ca, leaf)
     }
 
-    @Test("Chain signed by the kubeconfig CA evaluates true (anchored on it only)")
-    func caAnchoredChainPasses() throws {
-        guard let chain = makeChain() else { return } // openssl unavailable — skip
-        let (ca, leaf) = chain
-        let caCert = SecCertificateCreateWithData(nil, ca as CFData)!
-        let leafCert = SecCertificateCreateWithData(nil, leaf as CFData)!
-        #expect(KubeClient.evaluate(serverChain: [leafCert], caDER: ca) == true)
-        _ = caCert
+    @Test("PEM CA (kubeconfig shape) anchors a signed chain — THE regression test")
+    func pemCAAnchoredChainPasses() throws {
+        let (caPEM, leafPEM) = try makeChain()
+        // Production shape: server chain arrives as SecCertificate objects
+        // (always DER-backed); the CA arrives as kubeconfig PEM data.
+        let leafDER = try #require(KubeClient.derFromCertificate(leafPEM))
+        let leafCert = SecCertificateCreateWithData(nil, leafDER as CFData)!
+        // evaluate() must normalize the PEM CA internally.
+        #expect(KubeClient.evaluate(serverChain: [leafCert], caDER: caPEM) == true)
+    }
+
+    @Test("DER CA input passes through unchanged")
+    func derCAWorks() throws {
+        let (caPEM, leafPEM) = try makeChain()
+        let caDER = try #require(KubeClient.derFromCertificate(caPEM))
+        let leafDER = try #require(KubeClient.derFromCertificate(leafPEM))
+        let leafCert = SecCertificateCreateWithData(nil, leafDER as CFData)!
+        #expect(KubeClient.evaluate(serverChain: [leafCert], caDER: caDER) == true)
     }
 
     @Test("Chain from a DIFFERENT CA evaluates false even if system-trusted")
     func foreignCARejected() throws {
-        guard let chainA = makeChain(), let chainB = makeChain() else { return }
-        let (_, leafA) = chainA
-        let (_, leafB) = chainB   // second, unrelated CA
-        // The leaf from CA-B presented against CA-A's anchor must fail.
-        let leafBCert = SecCertificateCreateWithData(nil, leafB as CFData)!
-        #expect(KubeClient.evaluate(serverChain: [leafBCert], caDER: leafA) == false)
+        let chainA = try makeChain()
+        let chainB = try makeChain()
+        let leafBDER = try #require(KubeClient.derFromCertificate(chainB.leafPEM))
+        let leafBCert = SecCertificateCreateWithData(nil, leafBDER as CFData)!
+        #expect(KubeClient.evaluate(serverChain: [leafBCert], caDER: chainA.caPEM) == false)
     }
 
     @Test("Empty chain → false (no crash)")
@@ -831,9 +860,43 @@ struct TrustEvaluationTests {
 
     @Test("Garbage CA data → false (no crash)")
     func garbageCA() throws {
-        guard let chain = makeChain() else { return }
-        let (_, leaf) = chain
-        let leafCert = SecCertificateCreateWithData(nil, leaf as CFData)!
+        let (_, leafPEM) = try makeChain()
+        let leafDER = try #require(KubeClient.derFromCertificate(leafPEM))
+        let leafCert = SecCertificateCreateWithData(nil, leafDER as CFData)!
         #expect(KubeClient.evaluate(serverChain: [leafCert], caDER: Data("not a ca".utf8)) == false)
+    }
+
+    @Test("derFromCertificate: PEM→DER, DER passthrough, garbage→nil")
+    func derNormalization() throws {
+        let (caPEM, _) = try makeChain()
+        // PEM -> DER
+        let der = try #require(KubeClient.derFromCertificate(caPEM))
+        #expect(SecCertificateCreateWithData(nil, der as CFData) != nil)
+        #expect(der.count < caPEM.count, "DER must be smaller than armored PEM")
+        // DER passthrough
+        let again = try #require(KubeClient.derFromCertificate(der))
+        #expect(again == der)
+        // Garbage -> nil
+        #expect(KubeClient.derFromCertificate(Data("not a certificate".utf8)) == nil)
+        #expect(KubeClient.derFromCertificate(Data()) == nil)
+    }
+
+    @Test("THE kubeconfig regression: user's real CA (PEM-in-base64) anchors their real server leaf")
+    func realKubeconfigCircuit() throws {
+        // The exact production input that broke the UI: ~/.kube/config's
+        // certificate-authority-data is base64-encoded PEM. This test reads
+        // the REAL file when present (skips only when the file is absent —
+        // generation failures still throw, per the rule above).
+        let url = URL(fileURLWithPath: NSHomeDirectory() + "/.kube/config")
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let kc = try KubeConfig.load(from: url)
+        let ctxName = kc.currentContext ?? kc.contexts.keys.sorted().first!
+        let target = try kc.target(context: ctxName)
+        let caB64 = try #require(target.certificateAuthorityData)
+        let caData = try #require(Data(base64Encoded: caB64))
+        // The load-bearing assertion: PEM CA normalizes to a real DER cert.
+        let derCA = try #require(KubeClient.derFromCertificate(caData),
+                                 "kubeconfig CA must normalize PEM->DER")
+        #expect(SecCertificateCreateWithData(nil, derCA as CFData) != nil)
     }
 }

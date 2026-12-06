@@ -193,6 +193,31 @@ public struct KubeClient: Sendable {
         return "(empty body)"
     }
 
+    /// Normalize certificate data to DER. Security.framework's
+    /// SecCertificateCreateWithData accepts DER ONLY — PEM returns nil
+    /// (probe-verified 2026-12-06, including freshly-generated openssl PEM).
+    /// kubeconfigs commonly base64-encode PEM text into
+    /// certificate-authority-data / client-certificate-data, so this
+    /// conversion is load-bearing: without it every CA anchor fails to
+    /// construct and every TLS challenge gets cancelled ("unreachable").
+    /// Passes DER through unchanged; strips PEM armor + base64-decodes PEM.
+    static func derFromCertificate(_ data: Data) -> Data? {
+        // Already DER? SecCertificateCreateWithData will tell us.
+        if SecCertificateCreateWithData(nil, data as CFData) != nil { return data }
+        guard let text = String(data: data, encoding: .utf8),
+              text.contains("-----BEGIN") else { return nil }
+        var inBody = false
+        var b64 = ""
+        for line in text.split(separator: "\n") {
+            if line.hasPrefix("-----BEGIN") { inBody = true; continue }
+            if line.hasPrefix("-----END") { break }
+            if inBody { b64 += line.trimmingCharacters(in: .whitespaces) }
+        }
+        guard let der = Data(base64Encoded: b64),
+              SecCertificateCreateWithData(nil, der as CFData) != nil else { return nil }
+        return der
+    }
+
     /// Evaluate a server certificate chain against a CA, anchored ONLY on
     /// that CA (system trust store ignored — fail closed). Pure + testable.
     ///
@@ -201,7 +226,9 @@ public struct KubeClient: Sendable {
     /// (cluster APIs are commonly addressed by IP; the CA anchor is the real
     /// trust boundary). Returns false on any failure — callers cancel.
     static func evaluate(serverChain: [SecCertificate], caDER: Data) -> Bool {
-        guard let caCert = SecCertificateCreateWithData(nil, caDER as CFData),
+        // Accept PEM or DER for the CA anchor (kubeconfigs carry PEM-in-base64).
+        guard let derCA = derFromCertificate(caDER),
+              let caCert = SecCertificateCreateWithData(nil, derCA as CFData),
               !serverChain.isEmpty else { return false }
         var trust: SecTrust?
         let chainArray = serverChain as NSArray
