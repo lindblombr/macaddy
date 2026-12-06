@@ -4,3 +4,11 @@ dist/
 *.xcodeproj
 DerivedData/
 .DS_Store
+
+# Hermes session exports — these contain full conversation transcripts and
+# can embed credentials (tokens, cookies, secrets). Never commit them.
+build-*-local-*.json
+*-session-export*.json
+hermes-export*.json
+sessions/
+*.session.json
