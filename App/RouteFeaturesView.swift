@@ -33,6 +33,20 @@ struct RouteFeaturesView: View {
     @State private var wafParanoia = 1
     @State private var wafExtra = ""
     @State private var loaded = false
+    // M8: backend kind + cascading k8s dropdowns.
+    @State private var backendKind: BackendKind = .host
+    @State private var kubePath = "~/.kube/config"
+    @State private var kubeContexts: [String] = []
+    @State private var kubeContext: String?
+    @State private var namespaces: [String] = []
+    @State private var namespace: String?
+    @State private var httpRoutes: [String] = []
+    @State private var httpRoute: String?
+    @State private var resolutionText: String = ""
+    @State private var loadingDropdowns = false
+    @State private var dropdownError: String?
+
+    enum BackendKind: String, CaseIterable { case host, kubernetes }
 
     /// Tri-state route auth picker (nil=inherit, .none=public, .portal=gated).
     enum AuthChoice: Hashable { case inherit, none, portal }
@@ -59,6 +73,83 @@ struct RouteFeaturesView: View {
 
     var body: some View {
         Form {
+            Section("Backend") {
+                Picker("Type", selection: $backendKind) {
+                    Text("Host (host:port)").tag(BackendKind.host)
+                    Text("Kubernetes HTTPRoute").tag(BackendKind.kubernetes)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: backendKind) { _, kind in
+                    if kind == .kubernetes {
+                        if route.k8sBackend != nil {
+                            kubePath = route.k8sBackend?.kubeconfigPath ?? kubePath
+                            kubeContext = route.k8sBackend?.context
+                            namespace = route.k8sBackend?.namespace
+                            httpRoute = route.k8sBackend?.name
+                        }
+                        Task { await loadDropdowns() }
+                    } else {
+                        model.setK8sBackend(nil, in: listenerID, vhostID: vhostID, routeID: route.id)
+                    }
+                }
+
+                if backendKind == .kubernetes {
+                    TextField("Kubeconfig path", text: $kubePath)
+                        .onSubmit { Task { await loadDropdowns() } }
+                    Picker("Context", selection: $kubeContext) {
+                        Text("current-context").tag(Optional<String>.none)
+                        ForEach(kubeContexts, id: \.self) { c in
+                            Text(c).tag(Optional(c))
+                        }
+                    }
+                    .onChange(of: kubeContext) { _, _ in
+                        namespace = nil; httpRoute = nil; resolutionText = ""
+                        Task { await loadNamespaces() }
+                    }
+                    Picker("Namespace", selection: $namespace) {
+                        Text(loadingDropdowns ? "Loading…" : "Select…").tag(Optional<String>.none)
+                        ForEach(namespaces, id: \.self) { ns in
+                            Text(ns).tag(Optional(ns))
+                        }
+                    }
+                    .disabled(kubeContexts.isEmpty && namespace == nil)
+                    .onChange(of: namespace) { _, _ in
+                        httpRoute = nil; resolutionText = ""
+                        Task { await loadHTTPRoutes() }
+                    }
+                    Picker("HTTPRoute", selection: $httpRoute) {
+                        Text(namespaces.isEmpty ? "Select a namespace first" : "Select…").tag(Optional<String>.none)
+                        ForEach(httpRoutes, id: \.self) { r in
+                            Text(r).tag(Optional(r))
+                        }
+                    }
+                    .onChange(of: httpRoute) { _, _ in
+                        Task { await updateResolution() }
+                    }
+                    Button("Apply k8s backend") { applyK8sBackend() }
+                        .disabled(namespace == nil || httpRoute == nil)
+
+                    if !resolutionText.isEmpty {
+                        Text(resolutionText)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    if let dropdownError {
+                        Text(dropdownError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    Text("The gateway resolves the HTTPRoute's Gateway address and keeps it current (the watcher re-renders on cluster restarts). If the cluster is briefly unreachable, the last-known-good address keeps serving.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(route.upstreams.isEmpty
+                         ? "No backend resolved yet."
+                         : route.upstreams.map(\.dial).joined(separator: ", "))
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
             Section("Path rewrite") {
                 TextField("Strip prefix (e.g. /api)", text: $stripPrefix)
                 TextField("Strip suffix (e.g. .html)", text: $stripSuffix)
@@ -212,12 +303,67 @@ struct RouteFeaturesView: View {
         wafMode = route.waf?.mode ?? .detect
         wafParanoia = route.waf?.paranoiaLevel ?? 1
         wafExtra = route.waf?.extraDirectives ?? ""
+        // M8: reflect an existing k8s declaration in the picker.
+        if let k8s = route.k8sBackend {
+            backendKind = .kubernetes
+            kubePath = k8s.kubeconfigPath
+            kubeContext = k8s.context
+            namespace = k8s.namespace
+            httpRoute = k8s.name
+            Task { await loadDropdowns() }
+        }
     }
 
     // MARK: - Commit helpers (each writes the route then applies)
 
     private func mutateRoute(_ mutate: (inout Route) -> Void) {
         model.updateRouteFeatures(route.id, in: listenerID, vhostID: vhostID, mutate)
+    }
+
+    // MARK: - M8 k8s backend helpers
+
+    private func loadDropdowns() async {
+        loadingDropdowns = true
+        dropdownError = nil
+        kubeContexts = model.kubeContexts(path: kubePath)
+        if kubeContexts.isEmpty {
+            dropdownError = "No contexts found in \(kubePath) — check the path."
+        }
+        await loadNamespaces()
+        loadingDropdowns = false
+    }
+
+    private func loadNamespaces() async {
+        guard let ctx = kubeContext ?? kubeContexts.first else { return }
+        namespaces = await model.k8sNamespaces(kubeconfigPath: kubePath, context: ctx)
+        if namespaces.isEmpty { dropdownError = "No namespaces found (cluster unreachable?)" }
+    }
+
+    private func loadHTTPRoutes() async {
+        guard let ns = namespace else { return }
+        httpRoutes = await model.k8sHTTPRoutes(kubeconfigPath: kubePath,
+                                               context: kubeContext ?? kubeContexts.first,
+                                               namespace: ns)
+        if httpRoutes.isEmpty { dropdownError = "No HTTPRoutes in \(ns)." }
+    }
+
+    private func updateResolution() async {
+        guard let ns = namespace, let r = httpRoute else { resolutionText = ""; return }
+        let backend = K8sBackend(kubeconfigPath: kubePath, context: kubeContext,
+                                 namespace: ns, name: r)
+        if let address = await model.k8sResolution(backend) {
+            resolutionText = "Resolves to \(address)"
+        } else {
+            resolutionText = "Resolution failed (cluster unreachable or route missing)."
+        }
+    }
+
+    private func applyK8sBackend() {
+        guard let ns = namespace, let r = httpRoute else { return }
+        let backend = K8sBackend(kubeconfigPath: kubePath, context: kubeContext,
+                                 namespace: ns, name: r)
+        model.setK8sBackend(backend, in: listenerID, vhostID: vhostID, routeID: route.id)
+        dismiss()
     }
 
     private func commitRewrite() {

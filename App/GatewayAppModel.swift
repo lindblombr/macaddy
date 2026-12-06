@@ -240,6 +240,94 @@ final class GatewayAppModel {
         return false
     }
 
+    // MARK: - K8s UI data sources (M8, SPEC VH-10)
+
+    /// Contexts declared in a kubeconfig (for the context dropdown).
+    func kubeContexts(path: String) -> [String] {
+        let url = URL(fileURLWithPath: KubeConfig.expandTilde(path))
+        guard let config = try? KubeConfig.load(from: url) else { return [] }
+        return config.contexts.keys.sorted()
+    }
+
+    /// Namespaces in a cluster (best-effort list; deduped, sorted).
+    func k8sNamespaces(kubeconfigPath: String, context: String?) async -> [String] {
+        guard let client = await liveClient(kubeconfigPath: kubeconfigPath, context: context) else { return [] }
+        do {
+            let obj = try await client.get("/api/v1/namespaces")
+            guard let items = obj["items"] as? [[String: Any]] else { return [] }
+            let names = items.compactMap { item in
+                (item["metadata"] as? [String: Any])?["name"] as? String
+            }
+            return Array(Set(names)).sorted()
+        } catch {
+            return []
+        }
+    }
+
+    /// HTTPRoute names in a namespace.
+    func k8sHTTPRoutes(kubeconfigPath: String, context: String?, namespace: String) async -> [String] {
+        guard let client = await liveClient(kubeconfigPath: kubeconfigPath, context: context) else { return [] }
+        do {
+            let obj = try await client.get("/apis/gateway.networking.k8s.io/v1/namespaces/\(namespace)/httproutes")
+            guard let items = obj["items"] as? [[String: Any]] else { return [] }
+            let names = items.compactMap { item in
+                (item["metadata"] as? [String: Any])?["name"] as? String
+            }
+            return names.sorted()
+        } catch {
+            return []
+        }
+    }
+
+    /// Live resolution of a declared back-end for the UI's resolution display.
+    func k8sResolution(_ backend: K8sBackend, portHint: Int = 80) async -> String? {
+        guard let client = await liveClient(kubeconfigPath: backend.kubeconfigPath, context: backend.context) else { return nil }
+        let resolver = K8sRouteResolver(client: client)
+        return try? await resolver.resolve(namespace: backend.namespace,
+                                           name: backend.name,
+                                           portHint: portHint)
+    }
+
+    /// Shared client construction (mirrors the watcher's resolver cache
+    /// discipline: read kubeconfig at call time, never store key material).
+    private func liveClient(kubeconfigPath: String, context: String?) async -> KubeClient? {
+        do {
+            let config = try KubeConfig.load(from: URL(fileURLWithPath: KubeConfig.expandTilde(kubeconfigPath)))
+            let target: KubeTarget
+            if let context {
+                target = try config.target(context: context)
+            } else if let current = config.currentContext {
+                target = try config.target(context: current)
+            } else {
+                return nil
+            }
+            let client = KubeClient(target: target)
+            return client.trustAnchorPresent ? client : nil
+        } catch {
+            return nil
+        }
+    }
+
+    /// Set or clear a route's k8s back-end declaration (nil = bare-host mode).
+    func setK8sBackend(_ backend: K8sBackend?, in listenerID: UUID, vhostID: UUID, routeID: UUID) {
+        for (li, _) in config.listeners.enumerated() where config.listeners[li].id == listenerID {
+            for (vi, _) in config.listeners[li].vhosts.enumerated() where config.listeners[li].vhosts[vi].id == vhostID {
+                for (ri, _) in config.listeners[li].vhosts[vi].routes.enumerated() where config.listeners[li].vhosts[vi].routes[ri].id == routeID {
+                    config.listeners[li].vhosts[vi].routes[ri].k8sBackend = backend
+                    // Switching INTO k8s mode clears the manual dial: the
+                    // watcher owns upstreams from here on. Switching back to
+                    // host mode leaves upstreams for the user to re-enter.
+                    if backend != nil {
+                        config.listeners[li].vhosts[vi].routes[ri].upstreams = []
+                    }
+                    break
+                }
+            }
+        }
+        persistModel()
+        Task { @MainActor [weak self] in await self?.applyConfig() }
+    }
+
     // MARK: - Auto-start (LR-4 / OC-2)
 
     /// Start the proxy automatically at app launch when the runtime is
