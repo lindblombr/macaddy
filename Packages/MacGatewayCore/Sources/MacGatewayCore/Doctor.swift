@@ -159,19 +159,48 @@ public struct Doctor: Sendable {
                      detail: "\(valid) certificate(s) valid beyond \(warningDays) days.")
     }
 
-    /// DDNS freshness: was the last DDNS activity within a sane window of the
-    /// poll interval? `lastDDNSUpdate` nil = never updated.
+    /// DDNS verification result from actively comparing the DNS record against
+    /// the current public IP. This disambiguates "nothing to update" (green —
+    /// the record is already correct) from "no update observed" (which used to
+    /// warn even when everything was fine).
+    public enum DDNSVerification: Sendable, Equatable {
+        /// The record was read and matches the current public IP.
+        case verified(hostname: String, ip: String)
+        /// The record exists but points at a different address.
+        case mismatch(hostname: String, recordValue: String, currentIP: String)
+        /// Verification could not be completed (no provider, API error, IP
+        /// resolution failed). `reason` explains why; the check falls back to
+        /// activity-feed freshness in this case.
+        case unverifiable(reason: String)
+    }
+
+    /// DDNS health. Prefers ACTIVE verification (record vs current public IP):
+    /// green when the record is verified correct — even if no update has ever
+    /// been needed — and warns on a genuine mismatch. Falls back to the
+    /// activity-feed freshness heuristic only when verification is unavailable.
     public func ddnsCheck(ddnsEnabled: Bool, lastDDNSUpdate: Date?,
                          pollIntervalSeconds: Int,
+                         verification: DDNSVerification? = nil,
                          now: Date = Date()) -> Check {
         guard ddnsEnabled else {
             return Check(id: "ddns", title: "DDNS", status: .ok,
                          detail: "DDNS is disabled — the record is managed manually.")
         }
+        switch verification {
+        case .verified(let hostname, let ip):
+            return Check(id: "ddns", title: "DDNS", status: .ok,
+                         detail: "Record verified: \(hostname) → \(ip) matches the current public IP.")
+        case .mismatch(let hostname, let recordValue, let currentIP):
+            return Check(id: "ddns", title: "DDNS", status: .warning,
+                         detail: "Record mismatch: \(hostname) → \(recordValue), but the current public IP is \(currentIP).",
+                         hint: "The DDNS poller should correct this on its next run; check the Activity panel for errors.")
+        case .unverifiable, .none:
+            break // fall through to the activity-feed heuristic below
+        }
         guard let last = lastDDNSUpdate else {
             return Check(id: "ddns", title: "DDNS", status: .warning,
-                         detail: "DDNS enabled but no record update has been observed yet.",
-                         hint: "The first poll may not have run yet; check the Activity panel.")
+                         detail: "DDNS enabled but the record could not be verified and no update has been observed yet.",
+                         hint: "Check the DNS provider credentials and the Activity panel.")
         }
         // Allow 3× the poll interval before flagging staleness (tolerates a
         // few skipped polls without crying wolf).
@@ -209,6 +238,7 @@ public struct Doctor: Sendable {
                     isInstalled: Bool, isRunning: Bool, adminReachable: Bool,
                     ports: [Int], certExpiryDates: [String: Date],
                     ddnsEnabled: Bool, lastDDNSUpdate: Date?, pollIntervalSeconds: Int,
+                    ddnsVerification: DDNSVerification? = nil,
                     upstreams: [String], reachable: [String: Bool],
                     portOwners: [PortOwner] = [], ourChildPID: Int32 = 0,
                     now: Date = Date()) -> Report {
@@ -220,7 +250,8 @@ public struct Doctor: Sendable {
             caddyProcessCheck(portOwners: portOwners, ourChildPID: ourChildPID),
             certificateCheck(certExpiryDates: certExpiryDates, now: now),
             ddnsCheck(ddnsEnabled: ddnsEnabled, lastDDNSUpdate: lastDDNSUpdate,
-                      pollIntervalSeconds: pollIntervalSeconds, now: now),
+                      pollIntervalSeconds: pollIntervalSeconds,
+                      verification: ddnsVerification, now: now),
             backendCheck(upstreams: upstreams, reachable: reachable),
         ]
         return Report(checks: checks, generatedAt: now)

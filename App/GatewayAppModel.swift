@@ -784,11 +784,27 @@ final class GatewayAppModel {
             ? allCertExpiry
             : allCertExpiry.filter { configuredHosts.contains($0.key) }
 
-        // DDNS freshness from the activity feed.
+        // DDNS health: prefer ACTIVE verification (record vs current public IP)
+        // over the activity-feed heuristic. "No update recorded" used to warn
+        // even when the record already pointed at the right address; now we
+        // resolve the public IP, read the DNS record, and compare. Green when
+        // verified correct, warning on a genuine mismatch, and we only fall
+        // back to the feed heuristic when verification is unavailable.
         let ddnsEnabled = config.ddns?.enabled == true
         let lastDDNS = await activity.events
             .filter { $0.category == .dns && $0.message.contains("updated") }
             .map(\.timestamp).max()
+        var ddnsVerification: Doctor.DDNSVerification?
+        if ddnsEnabled, let ddns = config.ddns, !ddns.hostname.isEmpty,
+           let provider = config.dnsProvider {
+            ddnsVerification = await Self.verifyDDNSRecord(
+                hostname: ddns.hostname, recordType: ddns.recordType,
+                provider: provider, secrets: secrets)
+        } else if ddnsEnabled {
+            ddnsVerification = .unverifiable(reason: "no DNS provider configured")
+        } else {
+            ddnsVerification = nil
+        }
 
         // Backend reachability: TCP-dial each unique upstream dial address.
         var upstreams: [String] = []
@@ -820,8 +836,40 @@ final class GatewayAppModel {
             certExpiryDates: certExpiry,
             ddnsEnabled: ddnsEnabled, lastDDNSUpdate: lastDDNS,
             pollIntervalSeconds: config.ddns?.pollIntervalSeconds ?? 60,
+            ddnsVerification: ddnsVerification,
             upstreams: upstreams, reachable: reachable,
             portOwners: portOwners, ourChildPID: ourChildPID)
+    }
+
+    /// Actively verify the DDNS record: resolve the current public IP and read
+    /// the configured DNS record, then compare. This is what lets the Doctor
+    /// report green when the record is already correct (nothing to update)
+    /// instead of warning "no update observed". Returns `.unverifiable` when
+    /// the IP can't be resolved or the record can't be read, so the caller can
+    /// fall back to the activity-feed heuristic.
+    private static func verifyDDNSRecord(hostname: String,
+                                         recordType: DDNSConfig.RecordType,
+                                         provider: DNSProviderConfig,
+                                         secrets: any SecretStore) async -> Doctor.DDNSVerification {
+        // Only record types we can read back are verifiable.
+        guard recordType == .a || recordType == .aaaa else {
+            return .unverifiable(reason: "record type \(recordType.rawValue) not verifiable")
+        }
+        guard let currentIP = await PublicIPResolver().resolve() else {
+            return .unverifiable(reason: "could not resolve the current public IP")
+        }
+        let manager = DNSRecordManager(provider: provider, secrets: secrets)
+        do {
+            guard let record = try await manager.findRecord(hostname: hostname, type: recordType) else {
+                return .unverifiable(reason: "record \(hostname) not found in the zone")
+            }
+            if record.content == currentIP {
+                return .verified(hostname: hostname, ip: currentIP)
+            }
+            return .mismatch(hostname: hostname, recordValue: record.content, currentIP: currentIP)
+        } catch {
+            return .unverifiable(reason: error.localizedDescription)
+        }
     }
 
     /// M7: correction for stray processes bound to our listener ports.

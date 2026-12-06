@@ -227,6 +227,55 @@ struct DoctorTests {
         #expect(check.status == .ok)
     }
 
+    @Test("DDNS verified correct → ok even with no update ever recorded")
+    func ddnsVerifiedNoUpdates() {
+        // The user's case: the record already points at the right address, so
+        // no update is ever needed. Active verification must report green,
+        // not the old "no update observed" warning.
+        let check = doctor.ddnsCheck(
+            ddnsEnabled: true, lastDDNSUpdate: nil, pollIntervalSeconds: 60,
+            verification: .verified(hostname: "lab4t.xyz", ip: "1.2.3.4"), now: now)
+        #expect(check.status == .ok)
+        #expect(check.detail.contains("verified"))
+    }
+
+    @Test("DDNS verified with a stale feed still ok (verification wins)")
+    func ddnsVerifiedBeatsStaleFeed() {
+        // Even if the activity feed looks stale, a verified-correct record is
+        // authoritative — the poller may simply have had nothing to do.
+        let check = doctor.ddnsCheck(
+            ddnsEnabled: true, lastDDNSUpdate: now.addingTimeInterval(-600),
+            pollIntervalSeconds: 60,
+            verification: .verified(hostname: "lab4t.xyz", ip: "1.2.3.4"), now: now)
+        #expect(check.status == .ok)
+    }
+
+    @Test("DDNS mismatch → warning naming both values")
+    func ddnsMismatch() {
+        let check = doctor.ddnsCheck(
+            ddnsEnabled: true, lastDDNSUpdate: nil, pollIntervalSeconds: 60,
+            verification: .mismatch(hostname: "lab4t.xyz", recordValue: "1.1.1.1",
+                                    currentIP: "2.2.2.2"), now: now)
+        #expect(check.status == .warning)
+        #expect(check.detail.contains("1.1.1.1"))
+        #expect(check.detail.contains("2.2.2.2"))
+    }
+
+    @Test("DDNS unverifiable falls back to the feed heuristic")
+    func ddnsUnverifiableFallback() {
+        // No verification + no update observed → warning (can't confirm).
+        let check = doctor.ddnsCheck(
+            ddnsEnabled: true, lastDDNSUpdate: nil, pollIntervalSeconds: 60,
+            verification: .unverifiable(reason: "no provider"), now: now)
+        #expect(check.status == .warning)
+        // Unverifiable + a fresh update → ok (feed heuristic applies).
+        let check2 = doctor.ddnsCheck(
+            ddnsEnabled: true, lastDDNSUpdate: now.addingTimeInterval(-30),
+            pollIntervalSeconds: 60,
+            verification: .unverifiable(reason: "api down"), now: now)
+        #expect(check2.status == .ok)
+    }
+
     @Test("unreachable backend → warning")
     func unreachableBackend() {
         let check = doctor.backendCheck(
