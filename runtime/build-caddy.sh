@@ -8,6 +8,9 @@ set -euo pipefail
 
 CADDY_VERSION="v2.11.9"
 SECURITY_VERSION="v1.8.1"
+# Coraza WAF (OWASP CRS-compatible). v2.6.1 is the latest stable release and
+# tracks the caddy 2.11 line (go.mod pins caddy/v2 v2.11.4).
+CORAZA_VERSION="v2.6.1"
 # cloudflare: pinned to the commit that adds cfut_/cfat_ token support
 # (newCloudflareTokenRegexp). v0.2.4 (last tag) only matches legacy 35-50
 # char tokens and rejects modern user/account API tokens. Tracked upstream;
@@ -45,6 +48,7 @@ fi
 echo "Building caddy ${CADDY_VERSION} with pinned plugins (first build downloads modules)..."
 "$XCADDY" build "$CADDY_VERSION" \
   --with "github.com/greenpau/caddy-security@${SECURITY_VERSION}" \
+  --with "github.com/corazawaf/coraza-caddy/v2@${CORAZA_VERSION}" \
   --with "github.com/caddy-dns/cloudflare@${CLOUDFLARE_VERSION}" \
   --with "github.com/caddy-dns/desec@${DESEC_VERSION}" \
   --with "github.com/caddy-dns/route53@${ROUTE53_VERSION}" \
@@ -61,6 +65,7 @@ cat > "$DIST/provenance.json" <<EOF
   "caddy": "${CADDY_VERSION}",
   "plugins": {
     "github.com/greenpau/caddy-security": "${SECURITY_VERSION}",
+    "github.com/corazawaf/coraza-caddy/v2": "${CORAZA_VERSION}",
     "github.com/caddy-dns/cloudflare": "${CLOUDFLARE_VERSION}",
     "github.com/caddy-dns/desec": "${DESEC_VERSION}",
     "github.com/caddy-dns/route53": "${ROUTE53_VERSION}"

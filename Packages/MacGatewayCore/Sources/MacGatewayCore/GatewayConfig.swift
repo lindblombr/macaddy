@@ -203,6 +203,8 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     /// M4: auth requirement for this route (SPEC A-3). Nil = inherit gateway
     /// default (.none when no auth configured).
     public var auth: RouteAuth?
+    /// Coraza WAF (OWASP CRS). Nil = WAF off for this route.
+    public var waf: WAFConfig?
 
     public init(id: UUID = UUID(), pathPrefix: String = "/*", upstreams: [Upstream] = []) {
         self.id = id
@@ -211,7 +213,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression, auth
+        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression, auth, waf
     }
 
     public init(from decoder: Decoder) throws {
@@ -226,6 +228,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         ipFilter = try c.decodeIfPresent(IPFilter.self, forKey: .ipFilter)
         compression = try c.decodeIfPresent(Bool.self, forKey: .compression)
         auth = try c.decodeIfPresent(RouteAuth.self, forKey: .auth)
+        waf = try c.decodeIfPresent(WAFConfig.self, forKey: .waf)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -240,6 +243,53 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(ipFilter, forKey: .ipFilter)
         try c.encodeIfPresent(compression, forKey: .compression)
         try c.encodeIfPresent(auth, forKey: .auth)
+        try c.encodeIfPresent(waf, forKey: .waf)
+    }
+}
+
+/// Coraza WAF configuration for a route (SPEC: WAF feature). The runtime is the
+/// pinned coraza-caddy build (`http.handlers.waf`). Two probe-verified modes:
+/// - `.detect`: OWASP CRS in DetectionOnly — violations are logged, requests pass.
+/// - `.block`: OWASP CRS with `SecRuleEngine On` — violations are denied (403).
+///
+/// `load_owasp_crs` only mounts the rule filesystem; the rules themselves are
+/// Include-d by the engine (see ConfigEngine.wafDirectives). Probe-verified
+/// 2026-12-06 against caddy v2.11.9 + coraza-caddy v2.6.1.
+public struct WAFConfig: Codable, Sendable, Equatable {
+    public enum Mode: String, Codable, Sendable, CaseIterable {
+        /// Log violations but allow the request through (safe default).
+        case detect
+        /// Deny matching requests with 403.
+        case block
+    }
+    public var mode: Mode
+    /// Paranoia level (CRS 1–4). Higher = more aggressive, more false positives.
+    public var paranoiaLevel: Int
+    /// Optional extra ModSecurity-syntax directives appended after the CRS set.
+    public var extraDirectives: String?
+
+    public init(mode: Mode = .detect, paranoiaLevel: Int = 1, extraDirectives: String? = nil) {
+        self.mode = mode
+        self.paranoiaLevel = paranoiaLevel
+        self.extraDirectives = extraDirectives
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode, paranoiaLevel, extraDirectives
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(Mode.self, forKey: .mode) ?? .detect
+        paranoiaLevel = try c.decodeIfPresent(Int.self, forKey: .paranoiaLevel) ?? 1
+        extraDirectives = try c.decodeIfPresent(String.self, forKey: .extraDirectives)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(mode, forKey: .mode)
+        try c.encode(paranoiaLevel, forKey: .paranoiaLevel)
+        try c.encodeIfPresent(extraDirectives, forKey: .extraDirectives)
     }
 }
 

@@ -98,7 +98,11 @@ public struct ConfigEngine: Sendable {
                             var e = entry
                             var handle = e["handle"] as? [[String: Any]] ?? []
                             if handle.first?["handler"] as? String != "authorization" {
-                                handle.insert(Self.authorizationHandler(policyName: auth.policy.name), at: 0)
+                                // Insert the gate AFTER any WAF handler so the
+                                // WAF inspects the raw request first (attacks
+                                // are blocked before they reach the auth gate).
+                                let afterWAF = handle.firstIndex { $0["handler"] as? String == "waf" }.map { $0 + 1 } ?? 0
+                                handle.insert(Self.authorizationHandler(policyName: auth.policy.name), at: afterWAF)
                                 e["handle"] = handle
                             }
                             return e
@@ -601,6 +605,18 @@ public struct ConfigEngine: Sendable {
     private static func mainRoute(_ route: Route, matchers: [[String: Any]]) -> [String: Any] {
         var handlers: [[String: Any]] = []
 
+        // Coraza WAF — rendered FIRST so it inspects the raw request before any
+        // rewrite/proxy mutates it (probe-verified 2026-12-06: the handler must
+        // precede the rest of the chain; in JSON mode there is no global
+        // `order` directive, position in `handle` is the ordering).
+        if let waf = route.waf {
+            handlers.append([
+                "handler": "waf",
+                "load_owasp_crs": true,
+                "directives": wafDirectives(waf),
+            ])
+        }
+
         // rewrite (VH-5)
         if let rewrite = route.rewrite, !rewrite.isEmpty {
             var rw: [String: Any] = [:]
@@ -667,6 +683,47 @@ public struct ConfigEngine: Sendable {
             entry["match"] = matchers
         }
         return entry
+    }
+
+    /// Build the ModSecurity-syntax directive block for the Coraza WAF handler.
+    ///
+    /// Probe-verified 2026-12-06 against caddy v2.11.9 + coraza-caddy v2.6.1:
+    /// `load_owasp_crs` (set by the caller) only mounts the rule filesystem;
+    /// the rules must be Include-d explicitly. `@coraza.conf-recommended` sets
+    /// up the rule engine + body handling; `@crs-setup.conf.example` provides
+    /// the CRS tuning vars; `@owasp_crs/*.conf` is the rule set itself.
+    ///
+    /// Mode maps to `SecRuleEngine`:
+    /// - `.detect` → `DetectionOnly` (log violations, allow the request) — the
+    ///   safe default so a mis-tuned rule set never takes a service down.
+    /// - `.block`  → `On` (deny matching requests with 403).
+    ///
+    /// Paranoia level is injected via the CRS-setup variable rules (900xxx) so
+    /// it applies to both detection and blocking scoring.
+    static func wafDirectives(_ waf: WAFConfig) -> String {
+        var lines: [String] = [
+            "Include @coraza.conf-recommended",
+            "Include @crs-setup.conf.example",
+            "Include @owasp_crs/*.conf",
+        ]
+        // Paranoia level (CRS 1–4). Higher = more rules evaluated = more
+        // aggressive, more false positives. Set via the CRS-setup variable rule
+        // (900000) so it applies to blocking scoring; detection defaults to the
+        // same level. Probe-verified shape from @crs-setup.conf.example.
+        let pl = min(max(waf.paranoiaLevel, 1), 4)
+        let paranoiaRule = "SecAction \"id:900000,phase:1,pass,t:none,nolog,tag:'OWASP_CRS',setvar:tx.blocking_paranoia_level=" + String(pl) + "\""
+        lines.append(paranoiaRule)
+        // rule engine mode
+        switch waf.mode {
+        case .detect:
+            lines.append("SecRuleEngine DetectionOnly")
+        case .block:
+            lines.append("SecRuleEngine On")
+        }
+        if let extra = waf.extraDirectives?.trimmingCharacters(in: .whitespacesAndNewlines), !extra.isEmpty {
+            lines.append(extra)
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// HeaderRules → Caddy ops map: set/add are {"Header": ["value"]};

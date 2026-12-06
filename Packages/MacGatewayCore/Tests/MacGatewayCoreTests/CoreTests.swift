@@ -151,6 +151,26 @@ struct LogLineTests {
         #expect(parsed.raw)
         #expect(parsed.message == "panic: something went wrong")
     }
+
+    @Test("warn/error lines capture extra context fields")
+    func warnErrorContext() {
+        // A Coraza WAF block: the useful detail (uri/client_ip) rides in extra
+        // top-level fields and must surface in the message so the block is
+        // actionable in the log viewer.
+        let line = #"{"level":"error","ts":1796489496.4,"logger":"http.handlers.waf","msg":"WAF rule violation detected","hostname":"lab4t.xyz","uri":"/v1/models?id=1'UNION","client_ip":"1.2.3.4","unique_id":"abc123"}"#
+        let parsed = LogLine.parse(line)
+        #expect(parsed.level == "error")
+        #expect(parsed.message.contains("WAF rule violation detected"))
+        #expect(parsed.message.contains("uri=/v1/models?id=1'UNION"))
+        #expect(parsed.message.contains("client_ip=1.2.3.4"))
+    }
+
+    @Test("info lines stay clean (no context appended)")
+    func infoStaysClean() {
+        let line = #"{"level":"info","ts":1796489496.4,"msg":"using config from file","file":"/x.json"}"#
+        let parsed = LogLine.parse(line)
+        #expect(parsed.message == "using config from file")
+    }
 }
 
 @Suite("GatewayStore round-trip")

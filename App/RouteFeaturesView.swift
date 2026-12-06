@@ -27,6 +27,11 @@ struct RouteFeaturesView: View {
     @State private var compression = false
     @State private var ipMode: IPFilter.Mode = .deny
     @State private var ipCIDR = ""
+    // Coraza WAF drafts.
+    @State private var wafEnabled = false
+    @State private var wafMode: WAFConfig.Mode = .detect
+    @State private var wafParanoia = 1
+    @State private var wafExtra = ""
     @State private var loaded = false
 
     /// Tri-state route auth picker (nil=inherit, .none=public, .portal=gated).
@@ -122,6 +127,29 @@ struct RouteFeaturesView: View {
                 }
                 ipList
             }
+            Section("Web application firewall (Coraza)") {
+                Toggle("Enable WAF (OWASP Coraza)", isOn: $wafEnabled)
+                if wafEnabled {
+                    Picker("Mode", selection: $wafMode) {
+                        Text("Detect (log only)").tag(WAFConfig.Mode.detect)
+                        Text("Block (deny 403)").tag(WAFConfig.Mode.block)
+                    }
+                    .pickerStyle(.segmented)
+                    Stepper("Paranoia level: \(wafParanoia)", value: $wafParanoia, in: 1...4)
+                    TextField("Extra directives (optional)", text: $wafExtra, axis: .vertical)
+                        .lineLimit(1...4)
+                    Text(wafMode == .detect
+                         ? "Detect mode logs attacks but lets them through — start here, watch the Logs panel, then switch to Block once you've tuned it."
+                         : "Block mode denies matching requests with 403. If legitimate traffic gets blocked, add an exception or drop back to Detect.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Apply WAF settings") { commitWAF() }
+                } else {
+                    Text("No WAF on this route. Enabling adds the Coraza handler ahead of the proxy.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(minWidth: 460, minHeight: 520)
@@ -180,6 +208,10 @@ struct RouteFeaturesView: View {
         healthPassive = route.healthCheck?.passiveEnabled ?? false
         compression = route.compression ?? false
         ipMode = route.ipFilter?.mode ?? .deny
+        wafEnabled = route.waf != nil
+        wafMode = route.waf?.mode ?? .detect
+        wafParanoia = route.waf?.paranoiaLevel ?? 1
+        wafExtra = route.waf?.extraDirectives ?? ""
     }
 
     // MARK: - Commit helpers (each writes the route then applies)
@@ -263,6 +295,16 @@ struct RouteFeaturesView: View {
             guard var filter = r.ipFilter else { return }
             filter.cidrs.removeAll { $0 == cidr }
             r.ipFilter = filter.cidrs.isEmpty ? nil : filter
+        }
+    }
+
+    private func commitWAF() {
+        mutateRoute { r in
+            guard wafEnabled else { r.waf = nil; return }
+            r.waf = WAFConfig(
+                mode: wafMode,
+                paranoiaLevel: wafParanoia,
+                extraDirectives: wafExtra.isEmpty ? nil : wafExtra)
         }
     }
 }

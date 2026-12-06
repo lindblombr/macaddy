@@ -189,6 +189,8 @@ struct M2ValidateIT {
             ("compression", { $0.compression = true }),
             ("ip-allow", { $0.ipFilter = IPFilter(mode: .allow, cidrs: ["192.168.0.0/16"]) }),
             ("ip-deny", { $0.ipFilter = IPFilter(mode: .deny, cidrs: ["172.16.0.0/12"]) }),
+            ("waf-detect", { $0.waf = WAFConfig(mode: .detect) }),
+            ("waf-block", { $0.waf = WAFConfig(mode: .block, paranoiaLevel: 2) }),
         ]
         for (name, mutate) in variants {
             var r = Route(pathPrefix: "/*", upstreams: [Upstream(dial: "127.0.0.1:9001")])
@@ -198,6 +200,45 @@ struct M2ValidateIT {
             let outcome = try await engine.validate(data)
             #expect(outcome.valid, "\(name) must validate: \(outcome.errors)")
         }
+    }
+
+    // MARK: - Coraza WAF render (probe-verified 2026-12-06)
+
+    @Test("WAF handler renders first in the chain with CRS directives")
+    func wafRenderShape() throws {
+        let engine = ConfigEngine(binaryURL: URL(fileURLWithPath: "/usr/bin/true"))
+        var r = Route(pathPrefix: "/*", upstreams: [Upstream(dial: "127.0.0.1:9001")])
+        r.waf = WAFConfig(mode: .block, paranoiaLevel: 2)
+        let cfg = GatewayConfig(listeners: [Listener(port: 8080, vhosts: [VHost(routes: [r])])])
+        let data = try engine.render(cfg, adminPort: 19090)
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let servers = (obj["apps"] as! [String: Any])["http"] as! [String: Any]
+        let routes = (servers["servers"] as! [String: Any])["srv0"] as! [String: Any]
+        let handle = (routes["routes"] as! [[String: Any]])[0]["handle"] as! [[String: Any]]
+        // WAF must be the FIRST handler (inspects the raw request).
+        #expect(handle.first?["handler"] as? String == "waf")
+        #expect(handle.first?["load_owasp_crs"] as? Bool == true)
+        let directives = handle.first?["directives"] as? String ?? ""
+        #expect(directives.contains("Include @coraza.conf-recommended"))
+        #expect(directives.contains("Include @crs-setup.conf.example"))
+        #expect(directives.contains("Include @owasp_crs/*.conf"))
+        #expect(directives.contains("SecRuleEngine On"))          // block mode
+        #expect(directives.contains("blocking_paranoia_level=2")) // PL honored
+    }
+
+    @Test("WAF detect mode renders DetectionOnly")
+    func wafDetectMode() throws {
+        let engine = ConfigEngine(binaryURL: URL(fileURLWithPath: "/usr/bin/true"))
+        var r = Route(pathPrefix: "/*", upstreams: [Upstream(dial: "127.0.0.1:9001")])
+        r.waf = WAFConfig(mode: .detect)
+        let cfg = GatewayConfig(listeners: [Listener(port: 8080, vhosts: [VHost(routes: [r])])])
+        let data = try engine.render(cfg, adminPort: 19090)
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let servers = (obj["apps"] as! [String: Any])["http"] as! [String: Any]
+        let routes = (servers["servers"] as! [String: Any])["srv0"] as! [String: Any]
+        let handle = (routes["routes"] as! [[String: Any]])[0]["handle"] as! [[String: Any]]
+        let directives = handle.first?["directives"] as? String ?? ""
+        #expect(directives.contains("SecRuleEngine DetectionOnly"))
     }
 }
 
