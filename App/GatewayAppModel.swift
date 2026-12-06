@@ -125,6 +125,121 @@ final class GatewayAppModel {
         refreshDDNS()
     }
 
+    // MARK: - K8s route watcher (M8, SPEC VH-10)
+
+    /// The watcher instance (last-known-good lives here). Rebuilt only when
+    /// the set of declared k8s back-ends changes; the poll loop reads the
+    /// current config each cycle so edits take effect without a restart.
+    private var k8sWatcher: K8sRouteWatcher?
+    private var k8sTask: Task<Void, Never>?
+    /// Back-ends that have already produced an activity event, so we don't
+    /// spam the log every 60s for a persistently-stale route (DD-3 discipline).
+    private var k8sStaleAnnounced: Set<String> = []
+
+    /// All routes across all listeners/vhosts that declare a k8s back-end.
+    private func k8sBackends() -> [(backend: K8sBackend, portHint: Int)] {
+        var out: [(K8sBackend, Int)] = []
+        for listener in config.listeners {
+            for vhost in listener.vhosts {
+                for route in vhost.routes {
+                    if let k8s = route.k8sBackend {
+                        // portHint: the Gateway's HTTP listener port when the
+                        // declaration omits one; 80 is the Gateway API default.
+                        out.append((k8s, 80))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Start/refresh the k8s poll loop. Called on apply and at launch. Stops
+    /// when no route declares a k8s back-end.
+    func refreshK8sWatcher() {
+        k8sTask?.cancel()
+        k8sTask = nil
+        let backends = k8sBackends()
+        guard !backends.isEmpty else { return }
+        if k8sWatcher == nil {
+            // K8sLiveResolver builds/caches a KubeClient per kubeconfig at
+            // resolve time (key material never stored); the watcher keeps
+            // last-known-good between polls.
+            k8sWatcher = K8sRouteWatcher(resolver: K8sLiveResolver())
+        }
+        let interval: UInt64 = 60
+        k8sTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.pollK8sOnce()
+                try? await Task.sleep(nanoseconds: interval * 1_000_000_000)
+            }
+        }
+    }
+
+    /// One poll cycle: resolve every declared back-end, update resolved
+    /// upstreams in the model, re-render + apply on change.
+    private func pollK8sOnce() async {
+        guard let watcher = k8sWatcher else { return }
+        let backends = k8sBackends()
+        guard !backends.isEmpty else { return }
+
+        var changed = false
+        for entry in backends {
+            let outcome = await watcher.pollOnce(entry.backend, portHint: entry.portHint)
+            let id = "\(entry.backend.namespace)/\(entry.backend.name)"
+            switch outcome {
+            case .resolved(let address, changed: true), .resolved(let address, changed: false):
+                k8sStaleAnnounced.remove(id)
+                if applyResolvedUpstream(entry.backend, address: address) {
+                    changed = true
+                    await activity.record(category: .config,
+                                          message: "k8s back-end \(id) resolved to \(address)")
+                }
+            case .unchanged:
+                break // silent (DD-3 discipline)
+            case .stale(let address, let why):
+                // Keep serving `address`; announce once, not every cycle.
+                if !k8sStaleAnnounced.contains(id) {
+                    k8sStaleAnnounced.insert(id)
+                    await activity.record(category: .config, severity: .warning,
+                                          message: "k8s back-end \(id): resolve failed (\(why)) — keeping last-known-good \(address)")
+                }
+            case .error(let why):
+                if !k8sStaleAnnounced.contains(id) {
+                    k8sStaleAnnounced.insert(id)
+                    await activity.record(category: .config, severity: .error,
+                                          message: "k8s back-end \(id): never resolved (\(why))")
+                }
+            }
+        }
+
+        if changed {
+            await applyConfig()
+        }
+    }
+
+    /// Write a resolved address into the route's upstreams. Returns true when
+    /// the model actually changed (re-render needed).
+    @discardableResult
+    private func applyResolvedUpstream(_ backend: K8sBackend, address: String) -> Bool {
+        // Index-based mutation: Route is a value type nested in arrays, so
+        // `for route in` yields a let binding.
+        for (li, _) in config.listeners.enumerated() {
+            for (vi, _) in config.listeners[li].vhosts.enumerated() {
+                for (ri, _) in config.listeners[li].vhosts[vi].routes.enumerated() {
+                    let route = config.listeners[li].vhosts[vi].routes[ri]
+                    guard route.k8sBackend == backend else { continue }
+                    if route.upstreams.count == 1, route.upstreams[0].dial == address {
+                        return false // already current
+                    }
+                    config.listeners[li].vhosts[vi].routes[ri].upstreams = [Upstream(dial: address)]
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // MARK: - Auto-start (LR-4 / OC-2)
 
     /// Start the proxy automatically at app launch when the runtime is

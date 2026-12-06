@@ -18,12 +18,85 @@ import Foundation
 // poll from a timer task while the UI reads last-known-good for display.
 
 /// Resolves a declared back-end to a dial address. Protocol so the watcher is
-/// testable without a cluster (K8sRouteResolver conforms in production).
+/// testable without a cluster. Production conformance: K8sLiveResolver (builds
+/// a KubeClient per kubeconfig at resolve time).
 public protocol K8sResolving: Sendable {
-    func resolve(namespace: String, name: String, portHint: Int) async throws -> String
+    func resolve(_ backend: K8sBackend, portHint: Int) async throws -> String
 }
 
-extension K8sRouteResolver: K8sResolving {}
+extension K8sRouteResolver: K8sResolving {
+    /// Test/diagnostic conformance: resolves via the injected client, using
+    /// the declaration's namespace/name. The kubeconfig fields are ignored
+    /// (the injected client IS the connection).
+    public func resolve(_ backend: K8sBackend, portHint: Int) async throws -> String {
+        try await resolve(namespace: backend.namespace, name: backend.name, portHint: portHint)
+    }
+}
+
+/// Production resolver: builds (and caches) a KubeClient per
+/// (kubeconfigPath, context), reading the kubeconfig AT RESOLVE TIME only —
+/// client key material never outlives the resolve and is never stored (same
+/// discipline as the Keychain refs). Cache entries are rebuilt when the
+/// kubeconfig file's mtime changes, so `kubectl config` edits take effect
+/// without restarting the app.
+public struct K8sLiveResolver: K8sResolving {
+    private let cache: K8sClientCache
+
+    public init() {
+        self.cache = K8sClientCache()
+    }
+
+    public func resolve(_ backend: K8sBackend, portHint: Int) async throws -> String {
+        let context = backend.context
+        let client = try await cache.client(kubeconfigPath: backend.kubeconfigPath, context: context)
+        guard client.trustAnchorPresent else {
+            throw KubeClientError.noTrustAnchor
+        }
+        let resolver = K8sRouteResolver(client: client)
+        return try await resolver.resolve(namespace: backend.namespace,
+                                          name: backend.name,
+                                          portHint: portHint)
+    }
+}
+
+/// Thread-safe cache of KubeClients keyed by (expanded path, context),
+/// invalidated on kubeconfig mtime change.
+final class K8sClientCache: @unchecked Sendable {
+    private struct Entry {
+        let client: KubeClient
+        let mtime: Date
+    }
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    func client(kubeconfigPath: String, context: String?) throws -> KubeClient {
+        let expanded = KubeConfig.expandTilde(kubeconfigPath)
+        let url = URL(fileURLWithPath: expanded)
+        let attrs = try FileManager.default.attributesOfItem(atPath: expanded)
+        let mtime = (attrs[.modificationDate] as? Date) ?? .distantPast
+        let key = "\(expanded)|\(context ?? "")"
+        lock.lock()
+        let existing = entries[key]
+        lock.unlock()
+        if let existing, existing.mtime == mtime {
+            return existing.client
+        }
+        let config = try KubeConfig.load(from: url)
+        let target: KubeTarget
+        if let context {
+            target = try config.target(context: context)
+        } else if let current = config.currentContext {
+            target = try config.target(context: current)
+        } else {
+            throw KubeConfigError.contextNotFound("(none — set current-context or pass one)")
+        }
+        let client = KubeClient(target: target)
+        lock.lock()
+        entries[key] = Entry(client: client, mtime: mtime)
+        lock.unlock()
+        return client
+    }
+}
 
 /// One poll cycle's result, so the caller (app model) can log it and decide
 /// whether to re-render.
@@ -77,8 +150,7 @@ public struct K8sRouteWatcher: Sendable {
     public func pollOnce(_ backend: K8sBackend, portHint: Int) async -> K8sWatchOutcome {
         let key = "\(backend.namespace)/\(backend.name)"
         do {
-            let address = try await resolver.resolve(
-                namespace: backend.namespace, name: backend.name, portHint: portHint)
+            let address = try await resolver.resolve(backend, portHint: portHint)
             let previous = storage.get(key)
             storage.set(key, address)
             if previous == address {

@@ -561,8 +561,8 @@ struct K8sRouteWatcherTests {
     /// The watcher talks to K8sResolving (the global protocol); stub it.
     struct StubResolver: K8sResolving {
         let stub: ResolverStub
-        func resolve(namespace: String, name: String, portHint: Int) async throws -> String {
-            let key = "\(namespace)/\(name)"
+        func resolve(_ backend: K8sBackend, portHint: Int) async throws -> String {
+            let key = "\(backend.namespace)/\(backend.name)"
             if let message = await stub.failures[key] {
                 throw K8sRouteResolverError.notFound(message)
             }
