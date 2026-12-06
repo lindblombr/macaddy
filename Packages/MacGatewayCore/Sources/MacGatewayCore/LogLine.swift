@@ -63,12 +63,18 @@ final class LineBuffer: @unchecked Sendable {
     private var buffer = Data()
     private let lock = NSLock()
 
-    /// Append raw bytes; return any complete lines.
+    /// Append raw bytes; return ALL complete lines currently buffered.
+    ///
+    /// A pipe callback can deliver a burst containing many lines at once;
+    /// extracting only one per call (the old shape) stranded the rest in the
+    /// buffer until a later callback, so lines arrived delayed/out-of-order and
+    /// the log stream intermittently broke. Drain every complete line now.
     func append(_ data: Data) -> [String] {
         lock.lock()
         buffer.append(data)
         var lines: [String] = []
-        if let range = buffer.range(of: Data([0x0a])) {
+        // Drain all complete (newline-terminated) lines, not just the first.
+        while let range = buffer.range(of: Data([0x0a])) {
             let complete = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
             buffer.removeSubrange(buffer.startIndex...range.lowerBound)
             if let s = String(data: complete, encoding: .utf8) {
@@ -80,14 +86,27 @@ final class LineBuffer: @unchecked Sendable {
     }
 
     /// Flush any trailing partial line (process exited mid-line).
+    ///
+    /// Complete lines stranded in the buffer (e.g. from a burst that arrived
+    /// just before exit) are still emitted individually; only the genuinely
+    /// unterminated tail comes back as one partial record.
     func flush() -> [String] {
         lock.lock()
         defer { lock.unlock() }
-        guard !buffer.isEmpty, let s = String(data: buffer, encoding: .utf8) else {
-            buffer.removeAll()
-            return []
+        guard !buffer.isEmpty else { return [] }
+        var lines: [String] = []
+        while let range = buffer.range(of: Data([0x0a])) {
+            let complete = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
+            buffer.removeSubrange(buffer.startIndex...range.lowerBound)
+            if let s = String(data: complete, encoding: .utf8) {
+                lines.append(s)
+            }
+        }
+        // Remaining tail (no trailing newline) is a partial record.
+        if let s = String(data: buffer, encoding: .utf8), !s.isEmpty {
+            lines.append(s)
         }
         buffer.removeAll()
-        return [s]
+        return lines
     }
 }

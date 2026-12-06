@@ -1184,6 +1184,10 @@ final class GatewayAppModel {
         var parsed: [LogLine] = []
         for raw in text.split(separator: "\n") {
             let parts = raw.split(separator: "\t", omittingEmptySubsequences: false)
+            // Only accept well-formed tab-delimited records. Bare-JSON or
+            // fragment lines (from the old one-line-per-call buffer bug that
+            // split startup bursts) are corrupt, not real events — skipping
+            // them keeps the history view clean instead of showing JSON blobs.
             guard parts.count >= 4 else { continue }
             let ts = iso.date(from: String(parts[0]))
             let level = String(parts[1])

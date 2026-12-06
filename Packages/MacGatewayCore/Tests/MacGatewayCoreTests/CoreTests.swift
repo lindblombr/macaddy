@@ -239,3 +239,38 @@ struct GatewayStoreTests {
         #expect(decoded.autoStart)
     }
 }
+
+@Suite("LineBuffer: burst draining")
+struct LineBufferTests {
+    @Test("a burst containing multiple lines drains all of them")
+    func burstDrains() {
+        // Regression (2026-12-06): the old buffer extracted only ONE line per
+        // call, stranding the rest of a burst until a later callback. Startup
+        // bursts delivered many lines at once, so events arrived delayed/
+        // out-of-order and the log stream intermittently broke into JSON blobs.
+        let buf = LineBuffer()
+        let burst = "line one\nline two\nline three\n".data(using: .utf8)!
+        let lines = buf.append(burst)
+        #expect(lines == ["line one", "line two", "line three"])
+    }
+
+    @Test("partial line is held until its newline arrives")
+    func partialHeld() {
+        let buf = LineBuffer()
+        #expect(buf.append("half".data(using: .utf8)!) == [])
+        let lines = buf.append(" and half\n".data(using: .utf8)!)
+        #expect(lines == ["half and half"])
+    }
+
+    @Test("flush emits the partial tail; complete lines were already drained by append")
+    func flushSplits() {
+        let buf = LineBuffer()
+        // append drains the complete lines (a, b) immediately; only the
+        // unterminated tail (c) remains for flush.
+        let drained = buf.append("a\nb\nc".data(using: .utf8)!)
+        #expect(drained == ["a", "b"])
+        let flushed = buf.flush()
+        #expect(flushed == ["c"])
+        #expect(buf.flush() == [])  // empty after flush
+    }
+}
