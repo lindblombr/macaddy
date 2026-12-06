@@ -571,6 +571,17 @@ public struct ConfigEngine: Sendable {
 
     /// Render one model route → 1 or 2 Caddy route entries.
     static func renderRoute(_ route: Route, vhostHosts: [String]) throws -> [[String: Any]] {
+        // M8 (SPEC VH-10): a k8s-declared route with no resolved upstreams has
+        // nothing to dial — fail loud rather than render a broken proxy. The
+        // watcher owns resolution; an empty upstreams list here means it has
+        // never resolved (or last-known-good was dropped), which is a config
+        // error the user must see, not a silent 502 at request time.
+        if route.k8sBackend != nil, route.upstreams.isEmpty {
+            throw ConfigError.k8sBackendUnresolved(
+                namespace: route.k8sBackend?.namespace ?? "?",
+                name: route.k8sBackend?.name ?? "?")
+        }
+
         // Base matchers: host + path.
         var matchers: [[String: Any]] = []
         if !vhostHosts.isEmpty {
@@ -854,6 +865,11 @@ public enum ConfigError: Error, LocalizedError, Equatable {
     case authProviderMissing(String)
     case authGenericNeedsMetadata(String)
     case authProviderCredentialsMissing(String)
+    // M8 k8s backends (SPEC VH-10)
+    /// A route declares a k8s back-end but the watcher has not resolved it to
+    /// any upstream address yet (or resolution failed and last-known-good was
+    /// dropped). Fail loud at render time, never emit a proxy with no dial.
+    case k8sBackendUnresolved(namespace: String, name: String)
 
     public var errorDescription: String? {
         switch self {
@@ -885,6 +901,8 @@ public enum ConfigError: Error, LocalizedError, Equatable {
             return "Provider '\(name)' uses the generic OIDC driver, which requires a discovery metadata URL (e.g. https://appleid.apple.com/.well-known/openid-configuration)."
         case .authProviderCredentialsMissing(let name):
             return "Provider '\(name)' is missing a client ID or client secret."
+        case .k8sBackendUnresolved(let namespace, let name):
+            return "Route's Kubernetes back-end HTTPRoute '\(namespace)/\(name)' has no resolved upstream address. The cluster may be unreachable, or the HTTPRoute/Gateway may not exist yet — check the route's k8s back-end settings."
         }
     }
 }

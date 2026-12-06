@@ -290,3 +290,70 @@ struct KubeClientTests {
         }
     }
 }
+
+
+// MARK: - Task 3: Route.k8sBackend model + render integration
+
+@Suite("M8: k8s route model", .serialized)
+struct K8sRouteModelTests {
+
+    @Test("M1-era route JSON (no k8sBackend key) decodes unchanged")
+    func m1BackCompat() throws {
+        let json = #"{"id":"0D7A9C6E-1111-2222-3333-444455556666","pathPrefix":"/*","upstreams":[{"id":"0D7A9C6E-7777-8888-9999-AAAABBBBCCCC","dial":"192.168.64.5:8080"}]}"#
+        let route = try JSONDecoder().decode(Route.self, from: Data(json.utf8))
+        #expect(route.k8sBackend == nil)
+        #expect(route.upstreams.count == 1)
+    }
+
+    @Test("k8sBackend round-trips through JSON")
+    func roundTrip() throws {
+        var route = Route(pathPrefix: "/lab4t/*", upstreams: [])
+        route.k8sBackend = K8sBackend(
+            kubeconfigPath: "~/.kube/config",
+            context: "kiac-dev",
+            namespace: "default",
+            name: "lab4t-web")
+        let data = try JSONEncoder().encode(route)
+        let decoded = try JSONDecoder().decode(Route.self, from: data)
+        #expect(decoded.k8sBackend?.context == "kiac-dev")
+        #expect(decoded.k8sBackend?.namespace == "default")
+        #expect(decoded.k8sBackend?.name == "lab4t-web")
+        #expect(decoded.k8sBackend?.kubeconfigPath == "~/.kube/config")
+    }
+
+    @Test("k8sBackend is optional — absent key decodes to nil")
+    func optionalAbsent() throws {
+        let json = #"{"id":"0D7A9C6E-1111-2222-3333-444455556666","pathPrefix":"/x/*","upstreams":[]}"#
+        let route = try JSONDecoder().decode(Route.self, from: Data(json.utf8))
+        #expect(route.k8sBackend == nil)
+    }
+
+    @Test("Render: k8s route with resolved upstreams dials the resolved address")
+    func renderResolved() throws {
+        var route = Route(pathPrefix: "/lab4t/*",
+                          upstreams: [Upstream(dial: "192.168.64.5:8080")])
+        route.k8sBackend = K8sBackend(kubeconfigPath: "~/.kube/config",
+                                      context: "kiac-dev",
+                                      namespace: "default",
+                                      name: "lab4t-web")
+        let entries = try ConfigEngine.renderRoute(route, vhostHosts: ["lab4t.xyz"])
+        #expect(!entries.isEmpty)
+        let json = try JSONSerialization.data(withJSONObject: entries)
+        let text = String(data: json, encoding: .utf8)!
+        #expect(text.contains("192.168.64.5:8080"))
+    }
+
+    @Test("Render: k8s route with NO resolved upstreams is a config error (fail loud)")
+    func renderUnresolved() throws {
+        var route = Route(pathPrefix: "/lab4t/*", upstreams: [])
+        route.k8sBackend = K8sBackend(kubeconfigPath: "~/.kube/config",
+                                      context: "kiac-dev",
+                                      namespace: "default",
+                                      name: "lab4t-web")
+        // The empty-upstreams guard in render() fires before renderRoute;
+        // renderRoute itself must also refuse to emit a proxy with no dial.
+        #expect(throws: (any Error).self) {
+            _ = try ConfigEngine.renderRoute(route, vhostHosts: ["lab4t.xyz"])
+        }
+    }
+}

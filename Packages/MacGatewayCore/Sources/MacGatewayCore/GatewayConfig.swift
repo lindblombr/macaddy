@@ -205,6 +205,9 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     public var auth: RouteAuth?
     /// Coraza WAF (OWASP CRS). Nil = WAF off for this route.
     public var waf: WAFConfig?
+    /// M8: Kubernetes-sourced back-end (SPEC VH-10). Nil = bare-host upstreams.
+    /// When set, `upstreams` holds the watcher-resolved dial addresses.
+    public var k8sBackend: K8sBackend?
 
     public init(id: UUID = UUID(), pathPrefix: String = "/*", upstreams: [Upstream] = []) {
         self.id = id
@@ -213,7 +216,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression, auth, waf
+        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression, auth, waf, k8sBackend
     }
 
     public init(from decoder: Decoder) throws {
@@ -229,6 +232,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         compression = try c.decodeIfPresent(Bool.self, forKey: .compression)
         auth = try c.decodeIfPresent(RouteAuth.self, forKey: .auth)
         waf = try c.decodeIfPresent(WAFConfig.self, forKey: .waf)
+        k8sBackend = try c.decodeIfPresent(K8sBackend.self, forKey: .k8sBackend)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -244,6 +248,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(compression, forKey: .compression)
         try c.encodeIfPresent(auth, forKey: .auth)
         try c.encodeIfPresent(waf, forKey: .waf)
+        try c.encodeIfPresent(k8sBackend, forKey: .k8sBackend)
     }
 }
 
@@ -301,6 +306,41 @@ public struct Upstream: Codable, Sendable, Identifiable, Equatable {
     public init(id: UUID = UUID(), dial: String) {
         self.id = id
         self.dial = dial
+    }
+}
+
+// MARK: - M8: Kubernetes route backends (SPEC VH-10)
+//
+// A route's back-end can be declared as a cluster+namespace+HTTPRoute instead
+// of a fixed host:port. The watcher (K8sRouteWatcher) resolves the HTTPRoute's
+// parentRefs → Gateway → status.addresses into concrete upstreams and writes
+// them into Route.upstreams; ConfigEngine renders those like any bare-host
+// back-end. The k8sBackend field is the *declaration* (which route to watch),
+// kept alongside the resolved upstreams so the UI can show both and the
+// watcher can re-resolve on cluster restarts (the kiac control-plane IP moves
+// across restarts — a fixed dial breaks silently).
+//
+// Optional: M1-era persisted JSON decodes unchanged (absent key → nil), the
+// exact M2 back-compat pattern.
+
+/// Declaration of a Kubernetes-sourced back-end for a route (SPEC VH-10).
+public struct K8sBackend: Codable, Sendable, Equatable {
+    /// Path to the kubeconfig file (supports ~ expansion).
+    public var kubeconfigPath: String
+    /// Context name within the kubeconfig. Nil → the kubeconfig's
+    /// current-context.
+    public var context: String?
+    /// Namespace of the HTTPRoute.
+    public var namespace: String
+    /// HTTPRoute name within the namespace.
+    public var name: String
+
+    public init(kubeconfigPath: String, context: String? = nil,
+                namespace: String, name: String) {
+        self.kubeconfigPath = kubeconfigPath
+        self.context = context
+        self.namespace = namespace
+        self.name = name
     }
 }
 
