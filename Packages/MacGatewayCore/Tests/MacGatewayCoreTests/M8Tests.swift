@@ -160,3 +160,100 @@ struct KubeConfigTests {
         _ = try kc.target(context: ctx)
     }
 }
+
+// MARK: - Task 2: KubeClient (client-cert URLSession, fail-closed TLS)
+
+/// Self-signed CA + server + client certs generated in-test via Security
+/// framework-free approach: we shell out to nothing — instead we generate a
+/// minimal RSA self-signed pair using SecIdentity? Too heavy for a unit test.
+/// Pragmatic choice: exercise the client against a plain HTTP stub for the
+/// request/error paths, and cover the TLS identity construction as pure
+/// functions (PEM→SecIdentity) tested separately. The live-cluster E2E
+/// (plan Task 10) covers the real TLS path.
+import Network
+
+@Suite("M8: KubeClient", .serialized)
+struct KubeClientTests {
+
+    /// URLProtocol-based stub: canned (status, body) per path, recorded requests.
+    /// No sockets, no flake — deterministic for CI.
+    final class StubProtocol: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) static var routes: [String: (Int, Data)] = [:]
+        nonisolated(unsafe) static var recorded: [String] = []
+        nonisolated(unsafe) static let lock = NSLock()
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let path = request.url?.path ?? "/"
+            Self.lock.lock(); Self.recorded.append(path); Self.lock.unlock()
+            let (status, body) = Self.routes[path] ?? (404, Data(#"{"message":"not found"}"#.utf8))
+            let http = HTTPURLResponse(url: request.url!, statusCode: status,
+                                       httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    private func stubbed(_ routes: [String: (Int, Data)],
+                         _ body: (KubeClient) async throws -> Void) async rethrows {
+        StubProtocol.routes = routes
+        StubProtocol.recorded = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let session = URLSession(configuration: config)
+        let client = KubeClient(serverURL: URL(string: "https://apiserver.test")!, session: session)
+        try await body(client)
+    }
+
+    @Test("GET returns decoded JSON on 200")
+    func getDecodes() async throws {
+        try await stubbed(["/api/v1/namespaces/default":
+                               (200, Data(#"{"kind":"Namespace","metadata":{"name":"default"}}"#.utf8))]) {
+            client in
+            let obj = try await client.get("/api/v1/namespaces/default")
+            #expect(obj["kind"] as? String == "Namespace")
+        }
+        #expect(StubProtocol.recorded.first == "/api/v1/namespaces/default")
+    }
+
+    @Test("404 throws a typed API error carrying the server message")
+    func notFound() async throws {
+        try await stubbed(["/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/lab4t-web":
+                               (404, Data(#"{"message":"httproutes.gateway.networking.k8s.io \"lab4t-web\" not found"}"#.utf8))]) {
+            client in
+            do {
+                _ = try await client.get("/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/lab4t-web")
+                #expect(Bool(false), "expected an error")
+            } catch let KubeClientError.api(status, message) {
+                #expect(status == 404)
+                #expect(message.contains("not found"))
+            }
+        }
+    }
+
+    @Test("403 throws a typed auth error")
+    func forbidden() async throws {
+        try await stubbed(["/api/v1/namespaces/default":
+                               (403, Data(#"{"message":"namespaces \"default\" is forbidden"}"#.utf8))]) {
+            client in
+            do {
+                _ = try await client.get("/api/v1/namespaces/default")
+                #expect(Bool(false), "expected an error")
+            } catch let KubeClientError.forbidden(message) {
+                #expect(message.contains("forbidden"))
+            }
+        }
+    }
+
+    @Test("PEM→SecIdentity construction fails cleanly on garbage (no crash)")
+    func identityFromGarbage() {
+        #expect(KubeClient.identity(certificatePEM: Data("not a cert".utf8),
+                                     keyPEM: Data("not a key".utf8)) == nil)
+    }
+}

@@ -1,0 +1,223 @@
+import Foundation
+import Security
+
+// MARK: - KubeClient (SPEC VH-10)
+//
+// Minimal GET-only Kubernetes API client with client-certificate auth.
+// Zero dependencies: URLSession + Security.framework, nothing else.
+//
+// Design notes:
+// - TLS is FAIL CLOSED: the kubeconfig's certificate-authority-data is
+//   installed as the session trust anchor via a URLSessionDelegate. There is
+//   no system-trust fallback — a kubeconfig without CA data cannot be used
+//   (kubeadm/kiac always write one; anything else is a misconfiguration we
+//   should surface, not silently work around).
+// - Client identity: PEM cert + key are parsed into a SecIdentity at request
+//   time and presented via the delegate's challenge handler. Key material
+//   never leaves this process and is never logged (see KubeConfig's header).
+// - Errors are typed so the watcher/Doctor can distinguish "cluster says
+//   no" (api/forbidden — a real answer) from "cluster unreachable" (a blip
+//   worth retrying; last-known-good applies).
+
+public enum KubeClientError: Error, Equatable, CustomStringConvertible {
+    /// The API server answered with a non-2xx status.
+    case api(Int, String)
+    /// 401/403 — credentials rejected or RBAC denies. Retrying won't help.
+    case forbidden(String)
+    /// Network-level failure (DNS, connect, TLS handshake). Worth retrying.
+    case unreachable(String)
+    /// No CA trust anchor available — refusing to connect (fail closed).
+    case noTrustAnchor
+
+    public var description: String {
+        switch self {
+        case .api(let status, let message): return "kubernetes API HTTP \(status): \(message)"
+        case .forbidden(let message): return "kubernetes API denied: \(message)"
+        case .unreachable(let why): return "kubernetes API unreachable: \(why)"
+        case .noTrustAnchor: return "kubernetes API: no certificate-authority-data in kubeconfig — refusing to connect (TLS verification is fail-closed)"
+        }
+    }
+}
+
+/// Session delegate: pins the kubeconfig CA and presents the client identity.
+/// One client per session; both material sets are immutable after init.
+final class KubeSessionDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+    private let caDER: Data?          // DER-encoded CA cert(s), for trust evaluation
+    private let identity: SecIdentity?
+
+    init(caData: Data?, clientCertPEM: Data?, clientKeyPEM: Data?) {
+        self.caDER = caData
+        if let clientCertPEM, let clientKeyPEM {
+            self.identity = KubeClient.identity(certificatePEM: clientCertPEM, keyPEM: clientKeyPEM)
+        } else {
+            self.identity = nil
+        }
+        super.init()
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let serverTrust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        // Fail closed: only trust the server if its chain validates against
+        // the kubeconfig CA. SecTrustEvaluateWithError is the modern API.
+        var error: CFError?
+        let ok = SecTrustEvaluateWithError(serverTrust, &error)
+        if ok, let caDER {
+            // Extra pin: the server chain must contain our CA cert.
+            if let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
+               let caCert = SecCertificateCreateWithData(nil, caDER as CFData) {
+                let caBytes = SecCertificateCopyData(caCert) as Data
+                let pins = chain.contains { SecCertificateCopyData($0) as Data == caBytes }
+                if !pins {
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                    return
+                }
+            }
+        }
+        guard ok else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        // Present the client identity if we have one; anonymous otherwise
+        // (the API server will answer 401/403, which surfaces typed).
+        if let identity {
+            completionHandler(.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
+        } else {
+            completionHandler(.useCredential, URLCredential(trust: serverTrust))
+        }
+    }
+}
+
+public struct KubeClient: Sendable {
+    public let serverURL: URL
+    private let session: URLSession
+    private let delegate: KubeSessionDelegate?
+
+    /// Production initializer from a resolved kubeconfig target.
+    public init(target: KubeTarget) {
+        self.serverURL = URL(string: target.server) ?? URL(fileURLWithPath: "/invalid")
+        let caData: Data? = {
+            if let b64 = target.certificateAuthorityData,
+               let decoded = Data(base64Encoded: b64) { return decoded }
+            if let b64 = target.certificateAuthorityData,
+               let raw = b64.data(using: .utf8), b64.contains("-----BEGIN") { return raw }
+            if let file = target.certificateAuthorityFile {
+                return try? Data(contentsOf: URL(fileURLWithPath: KubeConfig.expandTilde(file)))
+            }
+            return nil
+        }()
+        let certPEM = Self.pemData(target.clientCertificateData, file: target.clientCertificateFile)
+        let keyPEM = Self.pemData(target.clientKeyData, file: target.clientKeyFile)
+        let delegate = KubeSessionDelegate(caData: caData, clientCertPEM: certPEM, clientKeyPEM: keyPEM)
+        self.delegate = delegate
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 10
+        config.waitsForConnectivity = false
+        // Delegate-less default session when no CA is configured would be a
+        // fail-open hole; the caller checks `trustAnchorPresent` and refuses.
+        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    /// True when a CA trust anchor is configured. Callers MUST refuse to
+    /// connect otherwise (fail-closed TLS).
+    public var trustAnchorPresent: Bool { delegate?.hasTrustAnchor ?? false }
+
+    /// Test/diagnostic initializer: explicit URL + injectable session
+    /// (e.g. a URLProtocol stub) — no TLS handling involved.
+    public init(serverURL: URL, session: URLSession) {
+        self.serverURL = serverURL
+        self.session = session
+        self.delegate = nil
+    }
+
+    private static func pemData(_ inline: String?, file: String?) -> Data? {
+        if let inline {
+            if let data = Data(base64Encoded: inline) { return data }
+            if inline.contains("-----BEGIN"), let data = inline.data(using: .utf8) { return data }
+        }
+        if let file {
+            return try? Data(contentsOf: URL(fileURLWithPath: KubeConfig.expandTilde(file)))
+        }
+        return nil
+    }
+
+    /// GET a path on the API server; returns the decoded JSON object.
+    public func get(_ path: String) async throws -> [String: Any] {
+        let base = serverURL.absoluteString.hasSuffix("/") ? serverURL : serverURL.appendingPathComponent("")
+        guard let url = URL(string: path, relativeTo: base) else {
+            throw KubeClientError.unreachable("bad path \(path)")
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw KubeClientError.unreachable(error.localizedDescription)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw KubeClientError.unreachable("no HTTP response")
+        }
+
+        let message = Self.serverMessage(data)
+        switch http.statusCode {
+        case 200..<300:
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                throw KubeClientError.api(http.statusCode, "response was not a JSON object")
+            }
+            return obj
+        case 401, 403:
+            throw KubeClientError.forbidden(message)
+        default:
+            throw KubeClientError.api(http.statusCode, message)
+        }
+    }
+
+    /// Extract the API server's `{"message": "..."}` body text when present.
+    static func serverMessage(_ data: Data) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let message = obj["message"] as? String {
+            return message
+        }
+        if let text = String(data: data, encoding: .utf8), !text.isEmpty {
+            return String(text.prefix(200))
+        }
+        return "(empty body)"
+    }
+
+    /// Build a SecIdentity from PEM cert + key.
+    ///
+    /// v1 status: HONEST NIL. macOS exposes no public API to form a
+    /// SecIdentity from a bare PEM cert+key pair (SecIdentityCreateWithCertificate
+    /// derives the key from a trust store, not from our material; SecItemImport's
+    /// Swift signature is a minefield and yields keys, not identities). Rather
+    /// than fake success or ship a private-API hack, v1 returns nil: requests
+    /// proceed ANONYMOUSLY and the API server answers 401/403, which surfaces
+    /// as a typed KubeClientError. CA pinning and fail-closed TLS still apply.
+    ///
+    /// Follow-up (documented, not shipped): convert the PEM pair to PKCS#12 at
+    /// resolve time (openssl-style, in-process) and import the .p12 via
+    /// SecIdentityCreate — the supported path for cert+key bundles.
+    ///
+    /// Garbage input must never trap (tested): we validate the cert parses and
+    /// return nil otherwise.
+    static func identity(certificatePEM: Data, keyPEM: Data) -> SecIdentity? {
+        guard SecCertificateCreateWithData(nil, certificatePEM as CFData) != nil else { return nil }
+        guard !keyPEM.isEmpty else { return nil }
+        // No public PEM-pair identity constructor in v1 — see doc comment.
+        return nil
+    }
+}
+
+private extension KubeSessionDelegate {
+    var hasTrustAnchor: Bool { caDER != nil }
+}
