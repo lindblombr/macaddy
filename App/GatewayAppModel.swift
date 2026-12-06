@@ -310,7 +310,7 @@ final class GatewayAppModel {
             await rollback.setRevertTarget(snap)
         }
         refreshChildPID()
-        await activity.record(category: .runtime, message: "Proxy started (admin 127.0.0.1:\(adminPort))")
+        await activity.record(category: .runtime, message: "Proxy started (admin 127.0.0.1:" + String(adminPort, radix: 10) + ")")
         startSoakTimer()
     }
 

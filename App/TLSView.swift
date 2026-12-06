@@ -120,7 +120,9 @@ struct TLSView: View {
                 }
                 ForEach(model.config.listeners) { listener in
                     HStack {
-                        Text(":\(listener.port)").font(.callout.monospaced())
+                        // Explicit decimal formatting: string-interpolating an Int
+                        // uses locale grouping (19090 -> "19,090").
+                        Text(":" + String(listener.port, radix: 10)).font(.callout.monospaced())
                         Spacer()
                         Picker("", selection: Binding(
                             get: { listener.tlsMode ?? .plainHTTP },

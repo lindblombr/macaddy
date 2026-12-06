@@ -72,7 +72,7 @@ struct ListenersView: View {
 
     @ViewBuilder
     private func listenerCard(_ listener: Listener) -> some View {
-        Card(title: "Listener :\(listener.port)") {
+        Card(title: "Listener :" + String(listener.port, radix: 10)) {
             portEditor(listener)
             if let redirect = listener.redirect {
                 // Redirect listener: serves only the redirect response.
