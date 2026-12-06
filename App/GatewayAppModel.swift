@@ -153,7 +153,30 @@ final class GatewayAppModel {
         self.secrets = secretStore
         self.engine = ConfigEngine(binaryURL: paths.caddyBinary, secrets: secretStore)
         self.updater = RuntimeUpdater(paths: paths)
-        self.config = (try? store.seedStarterModelIfNeeded()) ?? .starterModel
+        // DATA-LOSS FIX (2026-12-06): never silently fall back to the starter
+        // model. Previously `(try? store.seedStarterModelIfNeeded()) ??
+        // .starterModel` would seed-and-overwrite the real config on ANY load
+        // error. Now: load strictly; if the file is corrupt, quarantine it and
+        // try to recover the newest usable config/history snapshot; only a
+        // genuinely absent file seeds starter.
+        do {
+            self.config = try store.seedStarterModelIfNeeded()
+        } catch {
+            let quarantined = (try? store.quarantineCorruptModel())
+            let recovered = Self.newestRecoverableSnapshot(store: store)
+            if let recovered {
+                self.config = recovered
+                Self.reportInitProblem("Config file was unreadable (quarantined as " +
+                    "\(quarantined?.lastPathComponent ?? "?")); recovered the newest " +
+                    "usable snapshot from config history.")
+            } else {
+                self.config = .starterModel
+                Self.reportInitProblem("Config file was unreadable and no history " +
+                    "snapshot could be recovered; started from the starter model. " +
+                    "Your previous config is preserved in config/*.corrupt-*.json and " +
+                    "config/history/.")
+            }
+        }
         migrateLegacySecretsIfNeeded()
         // Load persisted activity history so the Activity panel shows past
         // events (cert issues, DDNS updates) after a relaunch, not just new ones.
@@ -761,6 +784,30 @@ final class GatewayAppModel {
 
     /// The Caddy version this app build pins (mirrors runtime/build-caddy.sh).
     static let expectedCaddyVersion = "v2.11.9"
+
+    /// Recovery helper (data-loss fix, 2026-12-06): newest config/history
+    /// snapshot that decodes against the current model. Used when gateway.json
+    /// is unreadable, so a corrupt file never forces a starter-model reset.
+    /// Static so it can run during init before all stored properties are set.
+    static func newestRecoverableSnapshot(store: GatewayStore) -> GatewayConfig? {
+        guard let entries = try? store.historyEntries() else { return nil }
+        for entry in entries {
+            if let data = try? Data(contentsOf: entry.url),
+               let cfg = try? JSONDecoder().decode(GatewayConfig.self, from: data) {
+                return cfg
+            }
+        }
+        return nil
+    }
+
+    /// Report an init-time problem before `problems`/UI is otherwise reachable.
+    private static func reportInitProblem(_ message: String) {
+        // Defer to the shared model once ContentView publishes it; otherwise
+        // the message is lost but the config recovery already happened.
+        Task { @MainActor in
+            AppDelegate.sharedModel?.reportProblem(message)
+        }
+    }
 
     /// TCP-dial a host:port with a short timeout. Returns true on connect.
     static func tcpReachable(_ dial: String, timeout: TimeInterval = 2) async -> Bool {

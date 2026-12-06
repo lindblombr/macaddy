@@ -25,11 +25,38 @@ public struct GatewayStore: Sendable {
     }
 
     /// OC-2: seed the starter model on first run; no-op if one exists.
+    ///
+    /// SAFETY (data-loss fix, 2026-12-06): this previously used
+    /// `try? loadModel()`, which treated ANY load error — corrupt JSON, a
+    /// decode failure, a transient read — as "no model exists" and silently
+    /// overwrote the user's real config with the starter model. Now:
+    /// - file absent  → seed starter (true first run)
+    /// - file present but unreadable/undecodable → DO NOT clobber; quarantine
+    ///   the bad file next to the model and throw, so the caller surfaces a
+    ///   problem instead of destroying the config. The user can restore from
+    ///   config/history/.
     public func seedStarterModelIfNeeded() throws -> GatewayConfig {
-        if let existing = try? loadModel() { return existing }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: paths.gatewayModel.path) {
+            // File exists: load it strictly. A failure here must NOT seed.
+            return try loadModel()
+        }
         let starter = GatewayConfig.starterModel
         try saveModel(starter)
         return starter
+    }
+
+    /// Quarantine a corrupt/unreadable model file so it doesn't block a clean
+    /// start, without destroying it. Returns the quarantine path.
+    @discardableResult
+    public func quarantineCorruptModel() throws -> URL {
+        let dest = paths.gatewayModel
+            .deletingPathExtension()
+            .appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970)).json")
+        if FileManager.default.fileExists(atPath: paths.gatewayModel.path) {
+            try FileManager.default.moveItem(at: paths.gatewayModel, to: dest)
+        }
+        return dest
     }
 
     // MARK: - Settings
