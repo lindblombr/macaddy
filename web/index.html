@@ -389,9 +389,10 @@
         <a href="#tour">Tour</a>
         <a href="#quickstart">Quickstart</a>
         <a href="releases/">Releases</a>
+        <a href="https://github.com/lindblombr/macaddy" title="Source repository">Source</a>
         <a href="../" title="Back to the lab4t home lab">← lab4t</a>
       </div>
-      <a class="btn btn-primary btn-sm" href="#quickstart" style="margin-left:auto">Download for macOS</a>
+      <a class="btn btn-primary btn-sm" href="#quickstart" style="margin-left:auto">Build from source</a>
     </nav>
   </div>
 </header>
@@ -410,7 +411,7 @@
           a config file.
         </p>
         <div class="hero-cta">
-          <a class="btn btn-primary" href="#quickstart">Download for macOS</a>
+          <a class="btn btn-primary" href="#quickstart">Build from source</a>
           <a class="btn btn-ghost" href="#tour">Take the tour ↓</a>
         </div>
         <p class="hero-note">
@@ -759,11 +760,11 @@
   <div class="wrap">
     <div class="section-head reveal">
       <div class="kicker">How to use it</div>
-      <h2>From download to public in five minutes.</h2>
-      <p class="section-sub">The only manual network step is the port-forward on your router. Everything else is the app.</p>
+      <h2>From source to public in five minutes.</h2>
+      <p class="section-sub">Macaddy is built from source — no binaries are distributed. The only manual network step is the port-forward on your router. Everything else is the app.</p>
     </div>
     <div class="steps reveal">
-      <div class="step"><div class="num"></div><div><h3>Install and open Macaddy</h3><p>The runtime is bundled and verified on first launch — no separate download, no checksum to babysit.</p></div></div>
+      <div class="step"><div class="num"></div><div><h3>Build and open Macaddy</h3><p>Clone the repo and run <code>make check</code> (needs Xcode + Go; <code>brew install xcodegen</code> for project generation) — it builds the pinned, verified Caddy runtime and the app, then stages the runtime into the bundle. First launch unpacks it; no separate download, no checksum to babysit.</p></div></div>
       <div class="step"><div class="num"></div><div><h3>Connect your DNS provider <span class="opt">optional</span></h3><p>Paste a Cloudflare API token to enable automatic certificates (DNS-01) and DDNS. Skip it and you can still run with a manually-managed record.</p></div></div>
       <div class="step"><div class="num"></div><div><h3>Click <code>Enable Gateway</code></h3><p>Macaddy installs, starts, and supervises the proxy. Listeners come up and the first certificate is issued automatically.</p></div></div>
       <div class="step"><div class="num"></div><div><h3>Add a listener and a route</h3><p>Point a hostname at a backend — e.g. <code>lab4t.xyz</code> → <code>localhost:8000</code>. Each edit validates before it applies.</p></div></div>
@@ -800,7 +801,7 @@
         <p>One app handles the proxy, the certificates, the DNS, and the sign-in — so you can share
         your services with confidence, and get back to building.</p>
         <div class="cta-actions">
-          <a class="btn btn-primary" href="#quickstart">Download for macOS</a>
+          <a class="btn btn-primary" href="#quickstart">Build from source</a>
           <a class="btn btn-ghost" href="#features">Revisit the features</a>
         </div>
       </div>
@@ -821,6 +822,7 @@
       <span>Your home lab, properly fronted.</span>
       <span class="spacer"></span>
       <a href="../" style="color:var(--ink-dim)">← lab4t projects</a>
+      <a href="https://github.com/lindblombr/macaddy" style="color:var(--ink-dim)">source on GitHub</a>
       <span>macOS 15+ · built for home-lab builders</span>
     </div>
   </div>
