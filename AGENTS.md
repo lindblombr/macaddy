@@ -5,7 +5,7 @@ this repository. They conform to the lab4t governance standard defined in
 `SPEC.md` Part II (§7) — the governing document lives in the `lab4t-web`
 repo (`~/work/lab4t-web/SPEC.md`).
 
-## The standard (all nine requirements)
+## The standard (GOV-1..GOV-17 — spec, docs, distribution, deploy)
 
 1. **Specification first.** This project's specification is `SPEC.md`
    (format: lab4t SPEC standard v1 — RFC 2119 levels, stable IDs, milestone table, decision log; it has been maintained across milestones M0–M8 and IS the reference implementation of the standard). All implementation derives from it. If code contradicts the
@@ -44,6 +44,21 @@ container exec kiac-dev-control-plane sh -c 'export KUBECONFIG=/etc/kubernetes/a
    Kubernetes) are read-only-inspectable without asking; any state change
    needs prior approval. The chart's `image` is a plain string:
    `--set-string image=lab4t-web:vN` (the table form produces an invalid map).
+
+8. **Homebrew formula (primary distribution).** This project publishes a
+   formula at `lindblombr/homebrew` (`~/work/homebrew`, formula `macaddy.rb`).
+   Formulas are head-based (build from `main`), so ordinary changes need no
+   formula edit. **After pushing to origin**, update the formula here if and
+   only if the project's BUILD SHAPE changed (new dependencies, renamed build
+   targets, moved bundle output, changed install layout): edit, `brew style` +
+   `brew install --HEAD lindblombr/macaddy` to verify, commit, push the tap.
+
+9. **Push to origin — the FINAL step (GOV-17).** After a change set is
+   committed and verified, push this repo to origin. Before pushing: remote
+   reachable, local is a fast-forward of remote (surface any divergence
+   explicitly), nothing sensitive in the pushed history. Where the user
+   requires per-push confirmation, ask per repo. Then, if the build shape
+   changed, do the Homebrew step above (it lives after the push by design).
 
 ## Conventions
 
