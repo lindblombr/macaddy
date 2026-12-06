@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Macaddy — Your home lab, properly fronted</title>
+<meta name="description" content="Macaddy is a Mac-native reverse proxy manager: automatic HTTPS, DDNS, and OAuth sign-in for your home-lab services. Secure, automated, and direct — no third parties in the data path.">
+<link rel="icon" type="image/png" href="assets/macaddy-icon.png">
+<link rel="apple-touch-icon" href="assets/macaddy-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* ============================================================
+     Macaddy — product site
+     Palette derived from the app icon: navy→teal ground, cream
+     Cadillac body, coral feather accent, maroon band.
+     Surface: Decide/Learn (marketing). One idea per section.
+     ============================================================ */
+  :root{
+    --bg-0:#0A1424;          /* deepest navy (page ground) */
+    --bg-1:#0F1D33;          /* navy panel */
+    --bg-2:#0D3947;          /* teal (icon lower ground) */
+    --bg-3:#12233C;          /* raised card */
+    --ink:#EAF2F4;           /* primary text */
+    --ink-dim:#9DB2BC;       /* secondary text */
+    --ink-faint:#6C8290;     /* tertiary */
+    --cream:#ECD39A;         /* car body — brand accent */
+    --cream-hi:#F6E6B4;
+    --coral:#D86A5B;         /* feather — action accent */
+    --coral-hi:#E88374;
+    --maroon:#8E3A40;
+    --metal:#CDD5DF;
+    --ok:#43D07C;
+    --warn:#F0B429;
+    --fail:#E5544B;
+    --line:rgba(236,211,154,.14);
+    --line-soft:rgba(205,213,223,.10);
+    --card:rgba(18,35,60,.72);
+    --radius:16px;
+    --font-display:"Space Grotesk",system-ui,-apple-system,sans-serif;
+    --font-body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    *,*::before,*::after{animation-duration:.001s!important;animation-iteration-count:1!important;transition-duration:.001s!important}
+  }
+  body{
+    font-family:var(--font-body);
+    background:var(--bg-0);
+    color:var(--ink);
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+  }
+  ::selection{background:var(--coral);color:#fff}
+  a{color:inherit;text-decoration:none}
+  img{display:block;max-width:100%}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+  .mono{font-family:var(--font-mono)}
+
+  /* ---------- nav ---------- */
+  header{
+    position:sticky;top:0;z-index:50;
+    background:rgba(10,20,36,.82);
+    backdrop-filter:blur(12px);
+    border-bottom:1px solid var(--line-soft);
+  }
+  nav{display:flex;align-items:center;gap:28px;height:64px}
+  .brand{display:flex;align-items:center;gap:11px;font-family:var(--font-display);font-weight:700;font-size:1.15rem;letter-spacing:.01em}
+  .brand img{width:34px;height:34px;border-radius:8px}
+  .nav-links{display:flex;gap:24px;margin-left:auto;font-size:.92rem;color:var(--ink-dim)}
+  .nav-links a{transition:color .15s}
+  .nav-links a:hover{color:var(--cream)}
+  .btn{
+    display:inline-flex;align-items:center;gap:9px;
+    font-family:var(--font-display);font-weight:600;font-size:.95rem;
+    padding:11px 20px;border-radius:11px;border:1px solid transparent;
+    cursor:pointer;transition:transform .15s,box-shadow .15s,background .15s,border-color .15s;
+    white-space:nowrap;
+  }
+  .btn-primary{background:var(--coral);color:#fff;box-shadow:0 6px 20px rgba(216,106,91,.28)}
+  .btn-primary:hover{background:var(--coral-hi);transform:translateY(-1px);box-shadow:0 10px 26px rgba(216,106,91,.36)}
+  .btn-ghost{border-color:var(--line);color:var(--ink)}
+  .btn-ghost:hover{border-color:var(--cream);color:var(--cream)}
+  .btn-sm{padding:8px 15px;font-size:.88rem}
+
+  /* ---------- hero ---------- */
+  .hero{
+    position:relative;
+    background:
+      radial-gradient(1100px 520px at 78% -10%,rgba(14,79,94,.55),transparent 60%),
+      radial-gradient(900px 480px at 8% 8%,rgba(24,42,74,.7),transparent 55%),
+      linear-gradient(180deg,var(--bg-1) 0%,var(--bg-0) 78%);
+    border-bottom:1px solid var(--line-soft);
+    overflow:hidden;
+  }
+  /* highway center-line motif — subtle driving nod, not an illustration */
+  .hero::after{
+    content:"";position:absolute;left:0;right:0;bottom:0;height:3px;
+    background:repeating-linear-gradient(90deg,var(--cream) 0 34px,transparent 34px 62px);
+    opacity:.30;
+  }
+  .hero-grid{
+    display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center;
+    padding:88px 0 96px;
+  }
+  .eyebrow{
+    display:inline-flex;align-items:center;gap:8px;
+    font-family:var(--font-mono);font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--cream);border:1px solid var(--line);border-radius:999px;padding:6px 14px;margin-bottom:22px;
+  }
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok)}
+  h1{
+    font-family:var(--font-display);font-weight:700;
+    font-size:clamp(2.3rem,4.6vw,3.5rem);line-height:1.08;letter-spacing:-.015em;
+    text-wrap:balance;margin-bottom:20px;
+  }
+  h1 .accent{color:var(--cream)}
+  .hero p.lede{font-size:1.13rem;color:var(--ink-dim);max-width:34rem;margin-bottom:30px;text-wrap:pretty}
+  .hero-cta{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+  .hero-note{margin-top:16px;font-size:.85rem;color:var(--ink-faint)}
+  .hero-note .mono{color:var(--ink-dim)}
+
+  .hero-visual{position:relative;display:flex;justify-content:center}
+  .icon-card{
+    position:relative;width:min(360px,86%);
+    border-radius:24px;overflow:hidden;
+    border:1px solid var(--line);
+    box-shadow:0 30px 70px rgba(0,0,0,.5),0 0 0 1px rgba(236,211,154,.05) inset;
+    transform:rotate(-1.5deg);
+  }
+  .icon-card img{width:100%;height:auto}
+  .float-chip{
+    position:absolute;font-family:var(--font-mono);font-size:.78rem;
+    background:var(--bg-3);border:1px solid var(--line);border-radius:10px;
+    padding:9px 13px;display:flex;align-items:center;gap:9px;
+    box-shadow:0 14px 34px rgba(0,0,0,.4);color:var(--ink-dim);
+  }
+  .float-chip .sdot{width:8px;height:8px;border-radius:50%}
+  .chip-tls{top:-16px;right:-6px;transform:rotate(2deg)}
+  .chip-auth{bottom:-14px;left:-10px;transform:rotate(-2deg)}
+  .chip-ddns{top:44%;right:-34px;transform:rotate(1.5deg)}
+
+  /* ---------- section scaffolding ---------- */
+  section{padding:92px 0;position:relative}
+  .kicker{
+    font-family:var(--font-mono);font-size:.78rem;letter-spacing:.16em;text-transform:uppercase;
+    color:var(--coral);margin-bottom:14px;
+  }
+  h2{
+    font-family:var(--font-display);font-weight:700;letter-spacing:-.01em;
+    font-size:clamp(1.7rem,3.2vw,2.4rem);line-height:1.15;text-wrap:balance;margin-bottom:16px;
+  }
+  .section-sub{color:var(--ink-dim);font-size:1.05rem;max-width:40rem;text-wrap:pretty}
+  .section-head{margin-bottom:48px}
+
+  /* ---------- pain points ---------- */
+  .pain{background:var(--bg-1);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+  .pain-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px 40px;margin-top:8px}
+  .pain-item{
+    display:flex;gap:14px;align-items:flex-start;
+    padding:16px 18px;border-radius:12px;background:rgba(10,20,36,.5);
+    border:1px solid var(--line-soft);
+  }
+  .pain-item .x{
+    flex:none;width:22px;height:22px;border-radius:50%;margin-top:2px;
+    background:rgba(229,84,75,.14);color:var(--fail);
+    display:grid;place-items:center;font-size:.8rem;font-weight:700;
+  }
+  .pain-item p{font-size:.97rem;color:var(--ink-dim)}
+  .pain-item p strong{color:var(--ink);font-weight:600}
+  .pain-turn{
+    margin-top:34px;padding:20px 24px;border-radius:14px;
+    background:linear-gradient(90deg,rgba(216,106,91,.12),rgba(236,211,154,.06));
+    border:1px solid rgba(216,106,91,.28);
+    font-family:var(--font-display);font-size:1.12rem;font-weight:600;color:var(--cream-hi);
+  }
+
+  /* ---------- bento features ---------- */
+  .bento{display:grid;grid-template-columns:repeat(6,1fr);gap:16px}
+  .tile{
+    background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius);
+    padding:26px;position:relative;overflow:hidden;
+    transition:transform .18s,border-color .18s;
+  }
+  .tile:hover{transform:translateY(-3px);border-color:var(--line)}
+  .tile h3{font-family:var(--font-display);font-size:1.12rem;font-weight:600;margin-bottom:9px;letter-spacing:-.01em}
+  .tile p{font-size:.93rem;color:var(--ink-dim);text-wrap:pretty}
+  .tile .tag{
+    display:inline-block;font-family:var(--font-mono);font-size:.68rem;letter-spacing:.1em;
+    text-transform:uppercase;color:var(--cream);border:1px solid var(--line);
+    border-radius:999px;padding:3px 10px;margin-bottom:14px;
+  }
+  .tile-wide{grid-column:span 3}
+  .tile-third{grid-column:span 2}
+  .tile-half{grid-column:span 3}
+  .tile-hero{grid-column:span 6;display:grid;grid-template-columns:1.2fr 1fr;gap:28px;align-items:center;
+    background:linear-gradient(120deg,rgba(14,79,94,.35),rgba(18,35,60,.7));border-color:var(--line)}
+  .tile-hero .big{font-family:var(--font-display);font-size:1.5rem;font-weight:700;line-height:1.25;letter-spacing:-.01em}
+  .tile-hero .big em{font-style:normal;color:var(--cream)}
+  .terminal{
+    font-family:var(--font-mono);font-size:.8rem;background:#081020;border:1px solid var(--line-soft);
+    border-radius:12px;padding:16px 18px;color:var(--ink-dim);line-height:1.75;overflow:hidden;
+  }
+  .terminal .t-green{color:var(--ok)} .terminal .t-cream{color:var(--cream)}
+  .terminal .t-coral{color:var(--coral-hi)} .terminal .t-dim{color:var(--ink-faint)}
+
+  /* ---------- security / automation two-col ---------- */
+  .duo{display:grid;grid-template-columns:1fr 1fr;gap:64px;align-items:start}
+  .checklist{list-style:none;margin-top:26px;display:grid;gap:16px}
+  .checklist li{display:flex;gap:14px;align-items:flex-start}
+  .checklist .ck{
+    flex:none;width:24px;height:24px;border-radius:7px;margin-top:1px;
+    background:rgba(67,208,124,.13);color:var(--ok);
+    display:grid;place-items:center;font-size:.82rem;font-weight:700;
+  }
+  .checklist b{display:block;font-family:var(--font-display);font-weight:600;font-size:1rem;margin-bottom:3px}
+  .checklist span{font-size:.92rem;color:var(--ink-dim);text-wrap:pretty}
+  .shield-panel{
+    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:30px;position:sticky;top:96px;
+  }
+  .shield-panel h4{font-family:var(--font-display);font-size:1.05rem;margin-bottom:18px;color:var(--cream)}
+  .flow{display:grid;gap:0}
+  .flow-step{display:flex;align-items:center;gap:14px;padding:11px 0}
+  .flow-step + .flow-step{border-top:1px dashed var(--line-soft)}
+  .flow-step .n{
+    flex:none;width:30px;height:30px;border-radius:50%;border:1px solid var(--line);
+    display:grid;place-items:center;font-family:var(--font-mono);font-size:.8rem;color:var(--cream);
+  }
+  .flow-step .lbl{font-size:.92rem;color:var(--ink-dim)}
+  .flow-step .lbl b{color:var(--ink);font-weight:600}
+  .flow-blocked{
+    margin-top:16px;padding:12px 14px;border-radius:10px;font-size:.85rem;
+    background:rgba(229,84,75,.08);border:1px dashed rgba(229,84,75,.4);color:var(--ink-dim);
+  }
+  .flow-blocked s{color:var(--fail);text-decoration-color:rgba(229,84,75,.6)}
+
+  /* ---------- tour / mockups ---------- */
+  .tour{background:var(--bg-1);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+  .shots{display:grid;gap:44px}
+  .shot{display:grid;grid-template-columns:1fr;gap:18px}
+  .shot-caption{max-width:44rem}
+  .shot-caption h3{font-family:var(--font-display);font-size:1.25rem;font-weight:600;margin-bottom:7px}
+  .shot-caption p{color:var(--ink-dim);font-size:.97rem;text-wrap:pretty}
+
+  /* macOS window mockup */
+  .window{
+    border-radius:14px;overflow:hidden;border:1px solid var(--line);
+    background:#0D1830;box-shadow:0 34px 80px rgba(0,0,0,.55);
+    font-size:.86rem;
+  }
+  .titlebar{
+    display:flex;align-items:center;gap:8px;padding:11px 14px;
+    background:#152238;border-bottom:1px solid var(--line-soft);
+  }
+  .tl{width:12px;height:12px;border-radius:50%}
+  .tl.r{background:#FF5F57}.tl.y{background:#FEBC2E}.tl.g{background:#28C840}
+  .wtitle{margin-left:10px;font-family:var(--font-mono);font-size:.75rem;color:var(--ink-faint)}
+  .wbody{display:grid;grid-template-columns:190px 1fr;min-height:340px}
+  .sidebar{background:#0B1526;border-right:1px solid var(--line-soft);padding:12px 9px;display:grid;gap:2px;align-content:start}
+  .side-item{
+    display:flex;align-items:center;gap:9px;padding:7px 11px;border-radius:8px;
+    color:var(--ink-faint);font-size:.82rem;
+  }
+  .side-item.active{background:rgba(236,211,154,.10);color:var(--cream)}
+  .side-item .si{width:15px;text-align:center;font-size:.85rem;opacity:.9}
+  .content{padding:20px 22px;display:grid;gap:14px;align-content:start;background:#0D1830}
+  .content h5{font-family:var(--font-display);font-size:1.02rem;font-weight:600}
+  .content .sub{font-size:.78rem;color:var(--ink-faint);margin-top:-8px}
+  .mcard{background:#12233C;border:1px solid var(--line-soft);border-radius:11px;padding:14px 16px}
+  .mcard .mtitle{font-family:var(--font-mono);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);margin-bottom:10px}
+  .mrow{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:.84rem}
+  .mrow + .mrow{border-top:1px solid rgba(205,213,223,.06)}
+  .mdot{width:9px;height:9px;border-radius:50%;flex:none}
+  .mdot.ok{background:var(--ok);box-shadow:0 0 8px rgba(67,208,124,.6)}
+  .mdot.warn{background:var(--warn);box-shadow:0 0 8px rgba(240,180,41,.5)}
+  .mrow .grow{flex:1}
+  .mrow .val{font-family:var(--font-mono);font-size:.78rem;color:var(--ink-dim)}
+  .pill{font-family:var(--font-mono);font-size:.7rem;padding:3px 9px;border-radius:999px;border:1px solid var(--line)}
+  .pill.ok{color:var(--ok);border-color:rgba(67,208,124,.4);background:rgba(67,208,124,.08)}
+  .pill.coral{color:var(--coral-hi);border-color:rgba(216,106,91,.4);background:rgba(216,106,91,.08)}
+  .pill.cream{color:var(--cream);border-color:var(--line);background:rgba(236,211,154,.06)}
+  .mbtn{display:inline-block;font-family:var(--font-display);font-weight:600;font-size:.8rem;
+    background:var(--coral);color:#fff;border-radius:8px;padding:7px 14px}
+  .mbtn.ghost{background:transparent;border:1px solid var(--line);color:var(--ink-dim)}
+  .mfield{display:flex;align-items:center;gap:10px;font-size:.82rem;color:var(--ink-dim);padding:5px 0}
+  .mfield .fl{width:120px;color:var(--ink-faint);font-size:.78rem}
+  .minput{flex:1;background:#0B1526;border:1px solid var(--line-soft);border-radius:7px;padding:6px 10px;
+    font-family:var(--font-mono);font-size:.76rem;color:var(--ink)}
+  .toggle{width:34px;height:19px;border-radius:999px;background:var(--ok);position:relative;flex:none}
+  .toggle::after{content:"";position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff}
+  .toggle.off{background:#33465E}.toggle.off::after{right:auto;left:2px}
+
+  /* ---------- quickstart ---------- */
+  .steps{counter-reset:step;display:grid;gap:0;margin-top:8px}
+  .step{display:grid;grid-template-columns:52px 1fr;gap:20px;padding:22px 0;border-bottom:1px solid var(--line-soft)}
+  .step:last-child{border-bottom:none}
+  .step .num{
+    counter-increment:step;width:44px;height:44px;border-radius:12px;
+    border:1px solid var(--line);display:grid;place-items:center;
+    font-family:var(--font-display);font-weight:700;font-size:1.1rem;color:var(--cream);
+    background:rgba(236,211,154,.05);
+  }
+  .step .num::before{content:counter(step)}
+  .step h3{font-family:var(--font-display);font-size:1.08rem;font-weight:600;margin-bottom:5px}
+  .step p{color:var(--ink-dim);font-size:.95rem;text-wrap:pretty}
+  .step code{font-family:var(--font-mono);font-size:.85em;background:#0B1526;border:1px solid var(--line-soft);
+    border-radius:6px;padding:2px 7px;color:var(--cream)}
+  .step .opt{font-family:var(--font-mono);font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;
+    color:var(--ink-faint);border:1px solid var(--line-soft);border-radius:999px;padding:2px 9px;margin-left:10px;vertical-align:2px}
+
+  /* ---------- under the hood ---------- */
+  .hood{background:var(--bg-1);border-top:1px solid var(--line-soft)}
+  .spec-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:8px}
+  .spec{background:var(--card);border:1px solid var(--line-soft);border-radius:12px;padding:18px 20px}
+  .spec .k{font-family:var(--font-mono);font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);margin-bottom:7px}
+  .spec .v{font-family:var(--font-display);font-weight:600;font-size:1rem;color:var(--ink)}
+  .spec .v small{display:block;font-family:var(--font-body);font-weight:400;font-size:.8rem;color:var(--ink-dim);margin-top:3px}
+
+  /* ---------- CTA + footer ---------- */
+  .cta{
+    text-align:left;
+    background:
+      radial-gradient(700px 300px at 85% 20%,rgba(216,106,91,.16),transparent 60%),
+      linear-gradient(180deg,var(--bg-0),var(--bg-2) 160%);
+    border-top:1px solid var(--line-soft);
+  }
+  .cta-inner{display:grid;grid-template-columns:1.2fr .8fr;gap:48px;align-items:center}
+  .cta h2{margin-bottom:12px}
+  .cta p{color:var(--ink-dim);max-width:32rem}
+  .cta-actions{display:flex;gap:14px;flex-wrap:wrap;margin-top:26px}
+  footer{border-top:1px solid var(--line-soft);padding:38px 0;background:var(--bg-0)}
+  .foot{display:flex;align-items:center;gap:18px;flex-wrap:wrap;color:var(--ink-faint);font-size:.85rem}
+  .foot .brand{font-size:1rem}
+  .foot .brand img{width:26px;height:26px}
+  .foot .spacer{flex:1}
+  .foot a:hover{color:var(--cream)}
+
+  /* reveal on scroll */
+  .reveal{opacity:0;transform:translateY(18px);transition:opacity .6s ease,transform .6s ease}
+  .reveal.in{opacity:1;transform:none}
+
+  /* ---------- responsive ---------- */
+  @media (max-width:900px){
+    .hero-grid{grid-template-columns:1fr;gap:44px;padding:64px 0 72px}
+    .hero-visual{order:-1}
+    .icon-card{width:min(300px,70%)}
+    .chip-ddns{display:none}
+    .duo{grid-template-columns:1fr;gap:40px}
+    .shield-panel{position:static}
+    .pain-grid{grid-template-columns:1fr}
+    .bento{grid-template-columns:1fr 1fr}
+    .tile-wide,.tile-half,.tile-third{grid-column:span 2}
+    .tile-hero{grid-column:span 2;grid-template-columns:1fr}
+    .spec-grid{grid-template-columns:1fr 1fr}
+    .cta-inner{grid-template-columns:1fr}
+    .nav-links{display:none}
+    .wbody{grid-template-columns:1fr}
+    .sidebar{display:none}
+  }
+  @media (max-width:560px){
+    .bento{grid-template-columns:1fr}
+    .tile-wide,.tile-half,.tile-third,.tile-hero{grid-column:span 1}
+    .spec-grid{grid-template-columns:1fr}
+    section{padding:64px 0}
+  }
+</style>
+</head>
+<body>
+
+<!-- ======================= NAV ======================= -->
+<header>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#top">
+        <img src="assets/macaddy-icon.png" alt="Macaddy app icon">
+        Macaddy
+      </a>
+      <div class="nav-links">
+        <a href="#why">Why</a>
+        <a href="#features">Features</a>
+        <a href="#security">Security</a>
+        <a href="#automation">Automation</a>
+        <a href="#tour">Tour</a>
+        <a href="#quickstart">Quickstart</a>
+      </div>
+      <a class="btn btn-primary btn-sm" href="#quickstart" style="margin-left:auto">Download for macOS</a>
+    </nav>
+  </div>
+</header>
+
+<!-- ======================= HERO ======================= -->
+<div class="hero" id="top">
+  <div class="wrap">
+    <div class="hero-grid">
+      <div>
+        <span class="eyebrow"><span class="dot"></span> macOS 15+ · native SwiftUI</span>
+        <h1>Your home lab, <span class="accent">properly fronted.</span></h1>
+        <p class="lede">
+          Macaddy bundles, configures, and supervises a hardened Caddy gateway with
+          automatic HTTPS, DDNS, and Google/Apple sign-in — so you can safely expose
+          your AI endpoints, dashboards, and APIs from behind NAT without ever touching
+          a config file.
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="#quickstart">Download for macOS</a>
+          <a class="btn btn-ghost" href="#tour">Take the tour ↓</a>
+        </div>
+        <p class="hero-note">
+          One app. One click. <span class="mono">No tunnels, no relays, no middlemen</span> —
+          your traffic stays direct.
+        </p>
+      </div>
+      <div class="hero-visual">
+        <div class="icon-card">
+          <img src="assets/macaddy-icon.png" alt="Macaddy — a fedora-driving Cadillac convertible">
+        </div>
+        <div class="float-chip chip-tls"><span class="sdot" style="background:var(--ok)"></span> TLS · auto-renewed</div>
+        <div class="float-chip chip-auth"><span class="sdot" style="background:var(--coral)"></span> OAuth · Google</div>
+        <div class="float-chip chip-ddns"><span class="sdot" style="background:var(--cream)"></span> DDNS · verified</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= PAIN ======================= -->
+<section class="pain" id="why">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">Sound familiar?</div>
+      <h2>You just want to share a service. Why is this so hard?</h2>
+      <p class="section-sub">
+        Exposing one home-lab app responsibly means juggling a reverse proxy, a certificate
+        authority, a DNS updater, and an auth sidecar — usually at 2&nbsp;a.m., usually during a
+        cert outage.
+      </p>
+    </div>
+    <div class="pain-grid reveal">
+      <div class="pain-item"><span class="x">✕</span><p><strong>Your IP changed</strong> and the domain is pointing at the wrong place again.</p></div>
+      <div class="pain-item"><span class="x">✕</span><p><strong>The certificate expired</strong> overnight and every service behind it is down.</p></div>
+      <div class="pain-item"><span class="x">✕</span><p><strong>You want to share an endpoint</strong>, but wiring up an auth sidecar feels like a project.</p></div>
+      <div class="pain-item"><span class="x">✕</span><p><strong>You're routing through a tunnel</strong> — ngrok, Tailscale, a cloud relay — and it feels sketchy.</p></div>
+    </div>
+    <div class="pain-turn reveal">
+      Macaddy handles all of it for you — and keeps your data path direct. DDNS plus your own
+      port-forward is the only entry point. By design.
+    </div>
+  </div>
+</section>
+
+<!-- ======================= FEATURES (bento) ======================= -->
+<section id="features">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">What it does</div>
+      <h2>A whole gateway, in one native app.</h2>
+      <p class="section-sub">
+        Macaddy owns the entire lifecycle of a pinned Caddy build — install, configure,
+        supervise, secure, and heal it — through a SwiftUI interface built for people who run
+        a lab, not a platform team.
+      </p>
+    </div>
+    <div class="bento reveal">
+      <div class="tile tile-hero">
+        <div>
+          <span class="tag">One-click enablement</span>
+          <div class="big">From <em>install</em> to a public, authenticated, HTTPS-fronted service in essentially one click.</div>
+          <p style="margin-top:12px">Macaddy ships the runtime inside the app bundle. No downloads to verify, no terminal, no config files to hand-edit.</p>
+        </div>
+        <div class="terminal">
+          <div><span class="t-dim">$</span> open Macaddy.app</div>
+          <div><span class="t-green">✓</span> runtime installed &amp; verified</div>
+          <div><span class="t-green">✓</span> gateway running <span class="t-dim">·</span> <span class="t-cream">:8443</span> <span class="t-dim">tls</span> + <span class="t-cream">:8080</span> <span class="t-dim">redirect</span></div>
+          <div><span class="t-green">✓</span> certificate issued <span class="t-dim">·</span> <span class="t-cream">lab4t.xyz</span></div>
+          <div><span class="t-coral">→</span> https://lab4t.xyz <span class="t-dim">· authenticated · live</span></div>
+        </div>
+      </div>
+      <div class="tile tile-third"><span class="tag">Listeners &amp; routes</span><h3>Point-and-click routing</h3><p>Add listeners, vhosts, and routes with host/path matchers, rewrites, and load balancing. Every edit is validated against the real proxy before it applies.</p></div>
+      <div class="tile tile-third"><span class="tag">Automatic HTTPS</span><h3>Certs that renew themselves</h3><p>Let's Encrypt issuance and renewal, including DNS-01 via Cloudflare — so certificates work even when port 80 isn't reachable.</p></div>
+      <div class="tile tile-third"><span class="tag">DDNS</span><h3>A record that stays true</h3><p>A built-in poller keeps your DNS record pointed at your current IP — and verifies it's correct instead of just assuming.</p></div>
+      <div class="tile tile-half"><span class="tag">Auth gate</span><h3>Sign-in on any route</h3><p>Front any service with OAuth2/OIDC — Google, Apple, or a generic provider. Single-provider portals skip the chooser and go straight to sign-in.</p></div>
+      <div class="tile tile-half"><span class="tag">Doctor</span><h3>Self-diagnosis and self-healing</h3><p>A built-in health battery checks the runtime, certificates, DDNS, and backends — detects stray processes and orphans, and offers one-click fixes.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= SECURITY ======================= -->
+<section id="security" style="background:var(--bg-1);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)">
+  <div class="wrap">
+    <div class="duo">
+      <div class="reveal">
+        <div class="kicker">Security</div>
+        <h2>Secure by construction, not by configuration.</h2>
+        <p class="section-sub">Every default is the safe default. The things that could hurt you are the things the app refuses to do.</p>
+        <ul class="checklist">
+          <li><span class="ck">✓</span><div><b>Secrets live in the Keychain</b><span>DNS tokens and OAuth client secrets are stored in the macOS Keychain and resolved at request time — never written into config files, never echoed.</span></div></li>
+          <li><span class="ck">✓</span><div><b>Nothing applies until it validates</b><span>Every config is checked against the real Caddy binary before it's applied. Invalid edits are rejected atomically, and a good snapshot is kept to roll back to.</span></div></li>
+          <li><span class="ck">✓</span><div><b>Authentication on the gate</b><span>Protected routes are enforced by an authorization policy, not left to the backend. Unauthenticated requests are redirected to sign-in, never silently passed through.</span></div></li>
+          <li><span class="ck">✓</span><div><b>Automatic HTTPS, always on</b><span>Certificates are issued and renewed automatically. There is no "we'll fix TLS later" — it's part of enabling the gateway.</span></div></li>
+          <li><span class="ck">✓</span><div><b>Direct data path, enforced</b><span>No third-party tunnels or relays in the data path, ever. Reachability is DDNS + your own port-forward. The trade-off is explicit; the privacy is real.</span></div></li>
+        </ul>
+      </div>
+      <div class="reveal">
+        <div class="shield-panel">
+          <h4>How a request reaches you</h4>
+          <div class="flow">
+            <div class="flow-step"><span class="n">1</span><span class="lbl"><b>Visitor</b> hits https://lab4t.xyz</span></div>
+            <div class="flow-step"><span class="n">2</span><span class="lbl"><b>Your router</b> forwards the port to your Mac</span></div>
+            <div class="flow-step"><span class="n">3</span><span class="lbl"><b>Macaddy</b> terminates TLS, checks auth, routes</span></div>
+            <div class="flow-step"><span class="n">4</span><span class="lbl"><b>Your service</b> on the LAN responds</span></div>
+          </div>
+          <div class="flow-blocked">
+            <s>Cloudflare Tunnel</s> · <s>ngrok</s> · <s>Tailscale funnel</s> — none of these are
+            in the path. Your traffic goes straight from your router to your Mac.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= AUTOMATION ======================= -->
+<section id="automation">
+  <div class="wrap">
+    <div class="duo">
+      <div class="reveal">
+        <div class="shield-panel" style="position:static">
+          <h4>While you're not looking</h4>
+          <div class="flow">
+            <div class="flow-step"><span class="n">↻</span><span class="lbl"><b>Cert renewal</b> — checked and renewed before expiry</span></div>
+            <div class="flow-step"><span class="n">↻</span><span class="lbl"><b>DDNS poll</b> — record kept current &amp; verified</span></div>
+            <div class="flow-step"><span class="n">↻</span><span class="lbl"><b>Crash-restart</b> — the proxy comes back on its own</span></div>
+            <div class="flow-step"><span class="n">↻</span><span class="lbl"><b>Auto-start</b> — the gateway resumes at login</span></div>
+            <div class="flow-step"><span class="n">↻</span><span class="lbl"><b>Doctor</b> — stray processes &amp; orphans found and fixed</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="reveal">
+        <div class="kicker">Automation</div>
+        <h2>Set it once. It keeps itself honest.</h2>
+        <p class="section-sub">The boring, 2&nbsp;a.m. parts of running a gateway are exactly the parts Macaddy takes over.</p>
+        <ul class="checklist">
+          <li><span class="ck">✓</span><div><b>Certificates issue and renew themselves</b><span>DNS-01 via your DNS provider means issuance works even behind NAT, and renewal happens long before expiry.</span></div></li>
+          <li><span class="ck">✓</span><div><b>DDNS keeps the record true</b><span>The poller updates your record when your IP changes — and the Doctor actively verifies the record matches, so "no update" never looks like "broken."</span></div></li>
+          <li><span class="ck">✓</span><div><b>The proxy supervises itself</b><span>Crash-restart with backoff, auto-start at login, and orphan reaping so a dead child never holds your ports hostage.</span></div></li>
+          <li><span class="ck">✓</span><div><b>Bad changes roll back</b><span>If an edit breaks the running config, the last known-good snapshot is restored automatically.</span></div></li>
+          <li><span class="ck">✓</span><div><b>Log level is a live switch</b><span>Flip debug logging on to see exactly why a request was denied — applied through the admin API, no restart required.</span></div></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= TOUR (mockups) ======================= -->
+<section class="tour" id="tour">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">A look inside</div>
+      <h2>The whole gateway, at a glance.</h2>
+      <p class="section-sub">
+        A sidebar for every concern — status, routing, TLS, DDNS, auth, health, and logs —
+        with the effective configuration always one click away.
+      </p>
+    </div>
+    <div class="shots">
+
+      <!-- Overview -->
+      <div class="shot reveal">
+        <div class="window">
+          <div class="titlebar"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span><span class="wtitle">Macaddy — Overview</span></div>
+          <div class="wbody">
+            <div class="sidebar">
+              <div class="side-item active"><span class="si">◔</span> Overview</div>
+              <div class="side-item"><span class="si">⌁</span> Listeners &amp; Routes</div>
+              <div class="side-item"><span class="si">🛡</span> TLS</div>
+              <div class="side-item"><span class="si">🌐</span> DDNS</div>
+              <div class="side-item"><span class="si">🔑</span> Authentication</div>
+              <div class="side-item"><span class="si">〜</span> Activity</div>
+              <div class="side-item"><span class="si">📈</span> Metrics</div>
+              <div class="side-item"><span class="si">✚</span> Doctor</div>
+              <div class="side-item"><span class="si">🕘</span> History</div>
+              <div class="side-item"><span class="si">📄</span> Config</div>
+              <div class="side-item"><span class="si">☰</span> Requests</div>
+              <div class="side-item"><span class="si">≣</span> Logs</div>
+            </div>
+            <div class="content">
+              <h5>Macaddy</h5>
+              <div class="mcard">
+                <div class="mtitle">Runtime</div>
+                <div class="mrow"><span class="mdot ok"></span><span class="grow" style="font-weight:600">Running</span><span class="val">admin 127.0.0.1:19090</span></div>
+              </div>
+              <div class="mcard">
+                <div class="mtitle">Gateway</div>
+                <div class="mrow"><span class="grow">Listener <span class="mono" style="color:var(--cream)">:8443</span></span><span class="pill ok">HTTPS · automatic</span></div>
+                <div class="mrow"><span class="grow">Listener <span class="mono" style="color:var(--cream)">:8080</span></span><span class="pill cream">redirect → https</span></div>
+                <div class="mrow"><span class="grow" style="margin-top:6px"></span><span class="mbtn">Restart</span>&nbsp;<span class="mbtn ghost">Stop</span></div>
+              </div>
+              <div class="mcard">
+                <div class="mtitle">Certificate</div>
+                <div class="mrow"><span class="mdot ok"></span><span class="grow mono">lab4t.xyz</span><span class="val">valid → Mar 2027</span></div>
+                <div class="mrow"><span class="mdot ok"></span><span class="grow mono">memory.lab4t.xyz</span><span class="val">valid → Mar 2027</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="shot-caption">
+          <h3>Overview</h3>
+          <p>Runtime state, listeners, and certificate health on one screen. The gateway supervises
+          itself — start, stop, and restart are one click, and the proxy resumes automatically at login.</p>
+        </div>
+      </div>
+
+      <!-- Listeners & Routes -->
+      <div class="shot reveal">
+        <div class="window">
+          <div class="titlebar"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span><span class="wtitle">Macaddy — Listeners &amp; Routes</span></div>
+          <div class="wbody">
+            <div class="sidebar">
+              <div class="side-item"><span class="si">◔</span> Overview</div>
+              <div class="side-item active"><span class="si">⌁</span> Listeners &amp; Routes</div>
+              <div class="side-item"><span class="si">🛡</span> TLS</div>
+              <div class="side-item"><span class="si">🌐</span> DDNS</div>
+              <div class="side-item"><span class="si">🔑</span> Authentication</div>
+              <div class="side-item"><span class="si">〜</span> Activity</div>
+              <div class="side-item"><span class="si">📈</span> Metrics</div>
+              <div class="side-item"><span class="si">✚</span> Doctor</div>
+            </div>
+            <div class="content">
+              <h5>Listeners &amp; Routes</h5>
+              <div class="sub">Each edit is validated against the proxy, then applied atomically.</div>
+              <div class="mcard">
+                <div class="mtitle">Listener :8443 · lab4t.xyz</div>
+                <div class="mrow"><span class="pill cream mono">/v1/*</span><span class="grow">→ localhost:8000</span><span class="val">auth: none</span></div>
+                <div class="mrow"><span class="pill cream mono">/messages/*</span><span class="grow">→ localhost:8000</span><span class="val">auth: none</span></div>
+                <div class="mrow"><span class="pill coral mono">/*</span><span class="grow">→ localhost:9999</span><span class="val">auth: gate</span></div>
+              </div>
+              <div class="mcard">
+                <div class="mtitle">Listener :8080 · redirect</div>
+                <div class="mrow"><span class="grow mono" style="color:var(--ink-dim)">http → https://lab4t.xyz/{uri}</span><span class="val">301</span></div>
+              </div>
+              <div><span class="mbtn ghost">+ Add listener</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="shot-caption">
+          <h3>Listeners &amp; Routes</h3>
+          <p>Host- and path-based routing with per-route auth, rewrites, and load balancing. Every change
+          is validated against the real Caddy binary before it applies — an invalid edit is rejected with
+          the proxy's own error, and the last good config is kept for rollback.</p>
+        </div>
+      </div>
+
+      <!-- Doctor -->
+      <div class="shot reveal">
+        <div class="window">
+          <div class="titlebar"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span><span class="wtitle">Macaddy — Doctor</span></div>
+          <div class="wbody">
+            <div class="sidebar">
+              <div class="side-item"><span class="si">◔</span> Overview</div>
+              <div class="side-item"><span class="si">⌁</span> Listeners &amp; Routes</div>
+              <div class="side-item"><span class="si">🛡</span> TLS</div>
+              <div class="side-item"><span class="si">🌐</span> DDNS</div>
+              <div class="side-item"><span class="si">🔑</span> Authentication</div>
+              <div class="side-item"><span class="si">〜</span> Activity</div>
+              <div class="side-item"><span class="si">📈</span> Metrics</div>
+              <div class="side-item active"><span class="si">✚</span> Doctor</div>
+            </div>
+            <div class="content">
+              <h5>Doctor</h5>
+              <div class="sub">Health checks for the runtime, certificates, DDNS, and backends.</div>
+              <div class="mcard">
+                <div class="mtitle">Health checks</div>
+                <div class="mrow"><span class="mdot ok"></span><span class="grow">Runtime</span><span class="val">running · admin reachable</span></div>
+                <div class="mrow"><span class="mdot ok"></span><span class="grow">Certificates</span><span class="val">2 valid beyond 30 days</span></div>
+                <div class="mrow"><span class="mdot ok"></span><span class="grow">DDNS</span><span class="val">lab4t.xyz → verified</span></div>
+                <div class="mrow"><span class="mdot ok"></span><span class="grow">Backends</span><span class="val">2 reachable</span></div>
+                <div class="mrow"><span class="mdot warn"></span><span class="grow">Caddy processes</span><span class="val">1 stray · fixable</span></div>
+              </div>
+              <div><span class="mbtn">Fix stray process</span>&nbsp;<span class="mbtn ghost">Re-run</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="shot-caption">
+          <h3>Doctor</h3>
+          <p>A battery of health checks with one-click corrections. It actively verifies the DDNS record
+          against your current IP (so "no update" never reads as "broken"), flags stray processes bound to
+          your ports, and safely terminates only its own runtime — never your managed child.</p>
+        </div>
+      </div>
+
+      <!-- Authentication -->
+      <div class="shot reveal">
+        <div class="window">
+          <div class="titlebar"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span><span class="wtitle">Macaddy — Authentication</span></div>
+          <div class="wbody">
+            <div class="sidebar">
+              <div class="side-item"><span class="si">◔</span> Overview</div>
+              <div class="side-item"><span class="si">⌁</span> Listeners &amp; Routes</div>
+              <div class="side-item"><span class="si">🛡</span> TLS</div>
+              <div class="side-item"><span class="si">🌐</span> DDNS</div>
+              <div class="side-item active"><span class="si">🔑</span> Authentication</div>
+              <div class="side-item"><span class="si">〜</span> Activity</div>
+              <div class="side-item"><span class="si">📈</span> Metrics</div>
+              <div class="side-item"><span class="si">✚</span> Doctor</div>
+            </div>
+            <div class="content">
+              <h5>Authentication</h5>
+              <div class="sub">Front any route with OAuth2 / OIDC sign-in.</div>
+              <div class="mcard">
+                <div class="mtitle">Identity providers</div>
+                <div class="mrow"><span class="grow" style="font-weight:600">Google</span><span class="pill ok">enabled</span><span class="val">openid email profile</span></div>
+                <div class="mrow"><span class="grow" style="color:var(--ink-faint)">Apple</span><span class="pill" style="color:var(--ink-faint)">add</span></div>
+              </div>
+              <div class="mcard">
+                <div class="mtitle">Portal</div>
+                <div class="mfield"><span class="fl">Login path</span><span class="minput">/login</span></div>
+                <div class="mfield"><span class="fl">Session lifetime</span><span class="minput">900 s</span></div>
+                <div class="mfield"><span class="fl">Single provider</span><span class="toggle"></span><span class="val" style="color:var(--ok)">auto-redirect</span></div>
+              </div>
+              <div class="mcard">
+                <div class="mtitle">Secrets</div>
+                <div class="mrow"><span class="grow">Client secret</span><span class="pill cream">macOS Keychain</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="shot-caption">
+          <h3>Authentication</h3>
+          <p>Add Google, Apple, or a generic OIDC provider and gate any route behind sign-in. Client
+          secrets stay in the Keychain. With a single provider, the portal skips the chooser and redirects
+          straight to sign-in, preserving the original destination through the round trip.</p>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<!-- ======================= QUICKSTART ======================= -->
+<section id="quickstart">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">How to use it</div>
+      <h2>From download to public in five minutes.</h2>
+      <p class="section-sub">The only manual network step is the port-forward on your router. Everything else is the app.</p>
+    </div>
+    <div class="steps reveal">
+      <div class="step"><div class="num"></div><div><h3>Install and open Macaddy</h3><p>The runtime is bundled and verified on first launch — no separate download, no checksum to babysit.</p></div></div>
+      <div class="step"><div class="num"></div><div><h3>Connect your DNS provider <span class="opt">optional</span></h3><p>Paste a Cloudflare API token to enable automatic certificates (DNS-01) and DDNS. Skip it and you can still run with a manually-managed record.</p></div></div>
+      <div class="step"><div class="num"></div><div><h3>Click <code>Enable Gateway</code></h3><p>Macaddy installs, starts, and supervises the proxy. Listeners come up and the first certificate is issued automatically.</p></div></div>
+      <div class="step"><div class="num"></div><div><h3>Add a listener and a route</h3><p>Point a hostname at a backend — e.g. <code>lab4t.xyz</code> → <code>localhost:8000</code>. Each edit validates before it applies.</p></div></div>
+      <div class="step"><div class="num"></div><div><h3>Turn on authentication <span class="opt">optional</span></h3><p>Add Google (or Apple / generic OIDC) and gate any route. Single-provider portals go straight to sign-in.</p></div></div>
+      <div class="step"><div class="num"></div><div><h3>Forward the ports on your router</h3><p>Forward <code>80/443</code> (or your chosen ports) to your Mac. That's the whole network setup — your traffic then goes direct, with no relay in between.</p></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= UNDER THE HOOD ======================= -->
+<section class="hood">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">Under the hood</div>
+      <h2>Boring on the inside, on purpose.</h2>
+      <p class="section-sub">A pinned, verified runtime and a native app with zero third-party dependencies. Fewer moving parts to go wrong.</p>
+    </div>
+    <div class="spec-grid reveal">
+      <div class="spec"><div class="k">Proxy runtime</div><div class="v">Caddy 2.11.9<small>pinned build + caddy-security, SHA-256 &amp; minisign verified</small></div></div>
+      <div class="spec"><div class="k">App</div><div class="v">SwiftUI · Swift 6<small>macOS 15+, strict concurrency, native</small></div></div>
+      <div class="spec"><div class="k">Dependencies</div><div class="v">Zero third-party<small>no external Swift packages in the core</small></div></div>
+      <div class="spec"><div class="k">Data path</div><div class="v">Direct only<small>DDNS + your port-forward; no tunnels or relays</small></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= CTA ======================= -->
+<section class="cta">
+  <div class="wrap">
+    <div class="cta-inner reveal">
+      <div>
+        <h2>Front your lab like you mean it.</h2>
+        <p>One app handles the proxy, the certificates, the DNS, and the sign-in — so you can share
+        your services with confidence, and get back to building.</p>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="#quickstart">Download for macOS</a>
+          <a class="btn btn-ghost" href="#features">Revisit the features</a>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:center">
+        <div class="icon-card" style="transform:rotate(2deg);width:min(240px,70%)">
+          <img src="assets/macaddy-icon.png" alt="Macaddy app icon">
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= FOOTER ======================= -->
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <a class="brand" href="#top"><img src="assets/macaddy-icon.png" alt="">Macaddy</a>
+      <span>Your home lab, properly fronted.</span>
+      <span class="spacer"></span>
+      <span>macOS 15+ · built for home-lab builders</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+  // Reveal sections on scroll (respects prefers-reduced-motion via CSS).
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+  }, { threshold: 0.12 });
+  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+</script>
+</body>
+</html>
