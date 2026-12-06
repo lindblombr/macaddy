@@ -203,11 +203,37 @@ final class GatewayAppModel {
         var settings = (try? store.loadSettingsOrDefault()) ?? .default
         settings.logLevel = normalized
         try? store.saveSettings(settings)
-        Task { @MainActor in
-            AppDelegate.sharedModel?.reportProblem(
-                "Log level set to \(normalized). Apply or restart the gateway for it to take effect.")
-        }
+        // Apply LIVE via the admin API: fetch the running config, patch the
+        // log level in place, and apply it back. No proxy restart, no cert
+        // churn. If the runtime isn't running (or the patch is rejected) the
+        // setting is still persisted and will take effect on the next start.
+        Task { await applyLogLevelLive(normalized) }
         return true
+    }
+
+    /// Patch the running config's log level through the admin API.
+    private func applyLogLevelLive(_ level: String) async {
+        let client = CaddyAdminClient(port: adminPort)
+        do {
+            let data = try await client.currentConfig()
+            guard var cfg = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                reportProblem("Log level saved, but the running config could not be read to apply it live.")
+                return
+            }
+            var logging = cfg["logging"] as? [String: Any] ?? [:]
+            var logs = logging["logs"] as? [String: Any] ?? [:]
+            var def = logs["default"] as? [String: Any] ?? [:]
+            def["level"] = level
+            logs["default"] = def
+            logging["logs"] = logs
+            cfg["logging"] = logging
+            let patched = try JSONSerialization.data(withJSONObject: cfg)
+            try await client.apply(patched)
+            await activity.record(category: .runtime,
+                                  message: "Log level set to \(level) (applied live)")
+        } catch {
+            reportProblem("Log level saved, but applying it live failed: \(error.localizedDescription). It will apply on the next start.")
+        }
     }
 
     // MARK: - A-7: secrets migration (inline JSON → keychain)

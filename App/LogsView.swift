@@ -86,11 +86,11 @@ struct LogsView: View {
                 }))
                 .toggleStyle(.checkbox)
             if model.logLevel == "DEBUG" {
-                Text("— ACL/session decision logs are now captured. Apply or restart the gateway to activate.")
+                Text("— on: ACL/session decision logs are captured live")
                     .font(.caption)
                     .foregroundStyle(.orange)
             } else {
-                Text("— enable to capture security plugin decisions (why a request was denied)")
+                Text("— on captures security plugin decisions (why a request was denied)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
