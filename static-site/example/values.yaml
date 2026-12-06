@@ -1,0 +1,13 @@
+# Example values for a real deployment. Copy and adjust.
+assetImage: localhost/static-site:v1
+
+gateway:
+  createGatewayRoute: true
+  parentRefs:
+    - name: macaddy-edge
+      namespace: gateway-system
+      sectionName: http
+  hostnames:
+    - sites.lab4t.xyz
+
+replicaCount: 2

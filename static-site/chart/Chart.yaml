@@ -1,0 +1,22 @@
+apiVersion: v2
+name: caddy-static-site
+description: >
+  Serve a static site from a Caddy container whose document root is an OCI
+  image volume (k8s 1.36+ / containerd 2.x). The asset image is loaded into
+  the nodes' containerd (e.g. `kiac load image`), mounted read-only at the
+  doc root, and served by Caddy over plain HTTP — TLS/auth terminate at the
+  edge reverse proxy (e.g. Macaddy).
+type: application
+# 1.37 era; chart requires k8s >= 1.36 for image volumes (GA) without fallback.
+version: 0.1.0
+appVersion: "2.11.9"
+keywords:
+  - caddy
+  - static-site
+  - oci-image-volume
+maintainers:
+  - name: macaddy
+annotations:
+  # Hard floor: image volumes are GA in k8s 1.36; containerd 2.x required for
+  # the CRI Mount.image support. No fallback for older clusters by design.
+  artifacts.kiac.io/min-kubernetes: "1.36"

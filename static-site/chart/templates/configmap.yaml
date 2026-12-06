@@ -1,0 +1,23 @@
+{{/*
+Caddyfile served from a ConfigMap. Plain HTTP only: TLS/auth terminate at the
+edge reverse proxy. The asset image volume is mounted read-only at docRoot.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "caddy-static-site.fullname" . }}-caddyfile
+  labels:
+    {{- include "caddy-static-site.labels" . | nindent 4 }}
+data:
+  Caddyfile: |
+    {
+        auto_https off
+    }
+
+    :{{ .Values.service.port }} {
+        root * {{ .Values.docRoot }}
+        file_server
+    {{- with .Values.extraCaddyfile }}
+    {{ . | indent 4 }}
+    {{- end }}
+    }

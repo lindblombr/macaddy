@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "caddy-static-site.fullname" . }}
+  labels:
+    {{- include "caddy-static-site.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "caddy-static-site.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "caddy-static-site.selectorLabels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: caddy
+          image: {{ .Values.caddyImage | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+          volumeMounts:
+            - name: caddyfile
+              mountPath: /etc/caddy/Caddyfile
+              subPath: Caddyfile
+              readOnly: true
+            - name: web
+              mountPath: {{ .Values.docRoot }}
+              readOnly: true
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: caddyfile
+          configMap:
+            name: {{ include "caddy-static-site.fullname" . }}-caddyfile
+        {{/*
+        OCI image volume: the asset image's filesystem is mounted read-only
+        at docRoot. Requires k8s >= 1.36 (image volumes GA) and a CRI with
+        Mount.image support (containerd 2.x / CRI-O 1.31+). The image must
+        already be present on the node - load it first, e.g.:
+            kiac load image <assetImage>
+        No registry pull secret is needed because the image is local to the
+        node's containerd.
+        */}}
+        - name: web
+          image:
+            reference: {{ required "assetImage is required (the OCI image loaded onto the nodes, e.g. via 'kiac load image')" .Values.assetImage | quote }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

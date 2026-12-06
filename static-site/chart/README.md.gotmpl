@@ -1,0 +1,7 @@
+# caddy-static-site
+
+Helm chart: Caddy serving a static site from an OCI image volume.
+See ../README.md for the full pipeline (apple container build ->
+`kiac load image` -> helm install).
+
+Hard requirement: Kubernetes >= 1.36 + containerd 2.x (image volumes GA).

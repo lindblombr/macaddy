@@ -1,0 +1,21 @@
+{{- if .Values.gateway.createGatewayRoute }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "caddy-static-site.fullname" . }}
+  labels:
+    {{- include "caddy-static-site.labels" . | nindent 4 }}
+spec:
+  {{- with .Values.gateway.parentRefs }}
+  parentRefs:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.gateway.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - backendRefs:
+        - name: {{ include "caddy-static-site.fullname" . }}
+          port: {{ .Values.service.port }}
+{{- end }}

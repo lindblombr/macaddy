@@ -1,0 +1,63 @@
+# Default values for caddy-static-site.
+#
+# The site content is an OCI image loaded into every node's containerd
+# (`kiac load image <ref>`). The chart mounts it read-only at docRoot and
+# serves it with Caddy. TLS/auth are expected to terminate at an edge
+# reverse proxy; this pod speaks plain HTTP only.
+
+# -- Caddy runtime image (Docker Official Image; pinned to match Macaddy's
+# runtime line). Do not use :latest.
+caddyImage: caddy:2.11.9-alpine
+
+# -- The site asset image reference. Must already be present on every node
+# (load it with `kiac load image <ref>` before installing). Mounted
+# read-only at docRoot via an OCI image volume (k8s >= 1.36, containerd 2.x).
+assetImage: ""
+
+# -- Document root inside the container where the asset image is mounted and
+# Caddy serves from.
+docRoot: /web
+
+# -- Name of the release (used for resource naming); defaults to .Release.Name.
+nameOverride: ""
+
+replicaCount: 1
+
+imagePullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 80
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+# -- Gateway API wiring (recommended: Macaddy or any edge proxy fronts the
+# Service). Set createGatewayRoute=false to skip, e.g. when using plain
+# Ingress or only a ClusterIP/NodePort Service.
+gateway:
+  createGatewayRoute: true
+  # Parent Gateway this route attaches to.
+  parentRefs: []
+  #  - name: macaddy-edge
+  #    namespace: gateway-system
+  #    sectionName: http
+  # -- Hostname(s) the route matches.
+  hostnames: []
+  #  - sites.example.com
+
+# -- Extra Caddyfile directives appended after the file_server block
+# (e.g. caching or rewrite rules). Rendered verbatim.
+extraCaddyfile: ""
+
+podAnnotations: {}
+
+nodeSelector: {}
+
+tolerations: []
+
+affinity: {}
