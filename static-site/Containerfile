@@ -1,6 +1,0 @@
-# Asset image: a static site baked into an OCI image.
-# Built with Apple's container CLI (`container build`), loaded onto cluster
-# nodes with `kiac load image`. The chart mounts this image read-only at the
-# Caddy doc root (/web) via a Kubernetes image volume.
-FROM scratch
-COPY site/ /web/
