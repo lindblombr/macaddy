@@ -216,7 +216,26 @@ public struct ConfigEngine: Sendable {
         // M4: caddy-security app block. Route gates were injected during the
         // listener loop (see gatedRoutes); here we only add the app block.
         if let auth = config.auth, auth.isEnabled {
-            if let securityApp = try Self.renderSecurityApp(auth, secrets: secrets) {
+            // Trusted login-redirect targets: go-authcrunch v1.7+ drops open
+            // redirects by default — without an explicit trust config the
+            // portal blanks `redirect_url` and users land on the portal instead
+            // of the original path (probe-verified 2026-12-06). Trust the
+            // suffix of every vhost host this config serves (covers subdomains
+            // of lab4t.xyz), any path.
+            var domains: [String] = []
+            for listener in config.listeners {
+                for vhost in listener.vhosts {
+                    for host in vhost.hosts where !host.hasPrefix("*") && !domains.contains(host) {
+                        domains.append(host)
+                    }
+                }
+            }
+            let trustConfigs: [[String: Any]] = domains.map { host in
+                ["domain_match_type": "suffix", "domain": host,
+                 "path_match_type": "prefix", "path": "/"]
+            }
+            if let securityApp = try Self.renderSecurityApp(auth, secrets: secrets,
+                                                            trustedLoginRedirects: trustConfigs) {
                 apps["security"] = securityApp
             }
         }
@@ -340,7 +359,8 @@ public struct ConfigEngine: Sendable {
     /// Render the apps.security.config block from AuthSettings.
     /// Returns nil when auth is not configured.
     /// A-7: resolves keychain-backed client secrets via `secrets`.
-    static func renderSecurityApp(_ auth: AuthSettings, secrets: (any SecretStore)?) throws -> [String: Any]? {
+    static func renderSecurityApp(_ auth: AuthSettings, secrets: (any SecretStore)?,
+                                  trustedLoginRedirects: [[String: Any]] = []) throws -> [String: Any]? {
         guard auth.isEnabled else { return nil }
 
         // Guards (A-1..A-7): fail before Caddy's cryptic provision errors.
@@ -403,13 +423,17 @@ public struct ConfigEngine: Sendable {
         if !cryptoRaw.isEmpty {
             keyStore["raw_key_configs"] = cryptoRaw
         }
-        let portalJSON: [[String: Any]] = [[
+        var portalJSONEntry: [String: Any] = [
             "name": auth.portal.name,
             "ui": [:],
             "identity_providers": auth.portal.providerNames,
             "crypto_key_store_config": keyStore,
             "api": ["profile_enabled": true],
-        ]]
+        ]
+        if !trustedLoginRedirects.isEmpty {
+            portalJSONEntry["trusted_login_redirect_uri_configs"] = trustedLoginRedirects
+        }
+        let portalJSON: [[String: Any]] = [portalJSONEntry]
 
         // authorization_policies[]
         var rules: [[String: Any]] = []

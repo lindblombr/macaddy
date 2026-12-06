@@ -99,6 +99,24 @@ struct M4RenderTests {
         #expect((rules[0]["conditions"] as? [String])?.first == "match roles authp/admin")
     }
 
+    @Test("portal trusts login redirects to configured vhost domains")
+    func trustedLoginRedirects() throws {
+        // go-authcrunch v1.7+ blanks redirect_url without an explicit trust
+        // config (open-redirect protection). The engine must emit
+        // trusted_login_redirect_uri_configs derived from the vhost hosts,
+        // or users never return to the original path after login.
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let sec = try securityConfig(data)
+        let portals = sec["authentication_portals"] as! [[String: Any]]
+        let trust = portals[0]["trusted_login_redirect_uri_configs"] as? [[String: Any]]
+        #expect(trust != nil, "portal must carry trusted_login_redirect_uri_configs")
+        let entry = try #require(trust?.first)
+        #expect(entry["domain_match_type"] as? String == "suffix")
+        #expect(entry["domain"] as? String == "gw.test")
+        #expect(entry["path_match_type"] as? String == "prefix")
+        #expect(entry["path"] as? String == "/")
+    }
+
     @Test("protected route gets the authorization (policy) gate, not the portal handler")
     func routeGate() throws {
         let data = try engine.render(baseConfig(), adminPort: 19090)
