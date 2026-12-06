@@ -335,16 +335,28 @@ struct RouteFeaturesView: View {
 
     private func loadNamespaces() async {
         guard let ctx = kubeContext ?? kubeContexts.first else { return }
-        namespaces = await model.k8sNamespaces(kubeconfigPath: kubePath, context: ctx)
-        if namespaces.isEmpty { dropdownError = "No namespaces found (cluster unreachable?)" }
+        dropdownError = nil
+        do {
+            namespaces = try await model.k8sNamespaces(kubeconfigPath: kubePath, context: ctx)
+            if namespaces.isEmpty { dropdownError = "No namespaces found in the cluster." }
+        } catch {
+            namespaces = []
+            dropdownError = GatewayAppModel.humanizeK8sError(error)
+        }
     }
 
     private func loadHTTPRoutes() async {
         guard let ns = namespace else { return }
-        httpRoutes = await model.k8sHTTPRoutes(kubeconfigPath: kubePath,
-                                               context: kubeContext ?? kubeContexts.first,
-                                               namespace: ns)
-        if httpRoutes.isEmpty { dropdownError = "No HTTPRoutes in \(ns)." }
+        dropdownError = nil
+        do {
+            httpRoutes = try await model.k8sHTTPRoutes(kubeconfigPath: kubePath,
+                                                       context: kubeContext ?? kubeContexts.first,
+                                                       namespace: ns)
+            if httpRoutes.isEmpty { dropdownError = "No HTTPRoutes in \(ns)." }
+        } catch {
+            httpRoutes = []
+            dropdownError = GatewayAppModel.humanizeK8sError(error)
+        }
     }
 
     private func updateResolution() async {
@@ -354,7 +366,7 @@ struct RouteFeaturesView: View {
         if let address = await model.k8sResolution(backend) {
             resolutionText = "Resolves to \(address)"
         } else {
-            resolutionText = "Resolution failed (cluster unreachable or route missing)."
+            resolutionText = "Resolution failed (cluster unreachable, route missing, or Local Network access denied)."
         }
     }
 

@@ -249,35 +249,33 @@ final class GatewayAppModel {
         return config.contexts.keys.sorted()
     }
 
-    /// Namespaces in a cluster (best-effort list; deduped, sorted).
-    func k8sNamespaces(kubeconfigPath: String, context: String?) async -> [String] {
-        guard let client = await liveClient(kubeconfigPath: kubeconfigPath, context: context) else { return [] }
-        do {
-            let obj = try await client.get("/api/v1/namespaces")
-            guard let items = obj["items"] as? [[String: Any]] else { return [] }
-            let names = items.compactMap { item in
-                (item["metadata"] as? [String: Any])?["name"] as? String
-            }
-            return Array(Set(names)).sorted()
-        } catch {
-            return []
+    /// Namespaces in a cluster (deduped, sorted). Throws typed errors so the
+    /// UI can explain WHY the dropdown is empty (bug fix 2026-12-06: silent
+    /// [] hid a Local Network permission denial — the cluster IP lives on
+    /// bridge100 and macOS blocks unapproved apps from it).
+    func k8sNamespaces(kubeconfigPath: String, context: String?) async throws -> [String] {
+        let client = try await liveClientOrThrow(kubeconfigPath: kubeconfigPath, context: context)
+        let obj = try await client.get("/api/v1/namespaces")
+        guard let items = obj["items"] as? [[String: Any]] else { return [] }
+        let names = items.compactMap { item in
+            (item["metadata"] as? [String: Any])?["name"] as? String
         }
+        return Array(Set(names)).sorted()
     }
 
-    /// HTTPRoute names in a namespace.
-    func k8sHTTPRoutes(kubeconfigPath: String, context: String?, namespace: String) async -> [String] {
-        guard let client = await liveClient(kubeconfigPath: kubeconfigPath, context: context) else { return [] }
-        do {
-            let obj = try await client.get("/apis/gateway.networking.k8s.io/v1/namespaces/\(namespace)/httproutes")
-            guard let items = obj["items"] as? [[String: Any]] else { return [] }
-            let names = items.compactMap { item in
-                (item["metadata"] as? [String: Any])?["name"] as? String
-            }
-            return names.sorted()
-        } catch {
-            return []
+    /// HTTPRoute names in a namespace. Throws typed errors (see above).
+    func k8sHTTPRoutes(kubeconfigPath: String, context: String?, namespace: String) async throws -> [String] {
+        let client = try await liveClientOrThrow(kubeconfigPath: kubeconfigPath, context: context)
+        let obj = try await client.get("/apis/gateway.networking.k8s.io/v1/namespaces/\(namespace)/httproutes")
+        guard let items = obj["items"] as? [[String: Any]] else { return [] }
+        let names = items.compactMap { item in
+            (item["metadata"] as? [String: Any])?["name"] as? String
         }
+        return names.sorted()
     }
+
+    /// Same as k8sNamespaces but throws instead of returning [] — for callers
+    /// that surface errors (kept separate to avoid breaking other callers).
 
     /// Live resolution of a declared back-end for the UI's resolution display.
     func k8sResolution(_ backend: K8sBackend, portHint: Int = 80) async -> String? {
@@ -286,6 +284,42 @@ final class GatewayAppModel {
         return try? await resolver.resolve(namespace: backend.namespace,
                                            name: backend.name,
                                            portHint: portHint)
+    }
+
+    /// Throwing variant of liveClient for UI callers that surface errors.
+    private func liveClientOrThrow(kubeconfigPath: String, context: String?) async throws -> KubeClient {
+        do {
+            let config = try KubeConfig.load(from: URL(fileURLWithPath: KubeConfig.expandTilde(kubeconfigPath)))
+            let target: KubeTarget
+            if let context {
+                target = try config.target(context: context)
+            } else if let current = config.currentContext {
+                target = try config.target(context: current)
+            } else {
+                throw NSError(domain: "Macaddy", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "kubeconfig has no context (set current-context or pick one)"])
+            }
+            let client = KubeClient(target: target)
+            guard client.trustAnchorPresent else {
+                throw NSError(domain: "Macaddy", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "kubeconfig has no certificate-authority-data — refusing to connect (TLS is fail-closed)"])
+            }
+            return client
+        } catch let error as KubeConfigError {
+            throw error
+        }
+    }
+
+    /// Humanize a dropdown failure for the UI. The important case: macOS
+    /// Local Network privacy denial surfaces as "The Internet connection
+    /// appears to be offline" — which is misleading for a cluster on
+    /// bridge100. Name the real cause when we can detect it.
+    static func humanizeK8sError(_ error: Error) -> String {
+        let text = error.localizedDescription
+        if text.contains("offline") || text.contains("cancelled") || text.contains("prohibited") {
+            return "Connection blocked — macOS Local Network access is likely denied for Macaddy. Allow it in System Settings → Privacy & Security → Local Network (then relaunch). \(text)"
+        }
+        return text
     }
 
     /// Shared client construction (mirrors the watcher's resolver cache
