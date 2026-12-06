@@ -485,6 +485,7 @@
       <div class="tile tile-third"><span class="tag">Automatic HTTPS</span><h3>Certs that renew themselves</h3><p>Let's Encrypt issuance and renewal, including DNS-01 via Cloudflare — so certificates work even when port 80 isn't reachable.</p></div>
       <div class="tile tile-third"><span class="tag">DDNS</span><h3>A record that stays true</h3><p>A built-in poller keeps your DNS record pointed at your current IP — and verifies it's correct instead of just assuming.</p></div>
       <div class="tile tile-half"><span class="tag">Auth gate</span><h3>Sign-in on any route</h3><p>Front any service with OAuth2/OIDC — Google, Apple, or a generic provider. Single-provider portals skip the chooser and go straight to sign-in.</p></div>
+      <div class="tile tile-half"><span class="tag">WAF</span><h3>OWASP rules on any route</h3><p>A per-route web application firewall (Coraza + OWASP CRS) inspects requests before they reach your service. Start in detect mode to see what would fire, then flip to block.</p></div>
       <div class="tile tile-half"><span class="tag">Doctor</span><h3>Self-diagnosis and self-healing</h3><p>A built-in health battery checks the runtime, certificates, DDNS, and backends — detects stray processes and orphans, and offers one-click fixes.</p></div>
     </div>
   </div>
@@ -502,6 +503,7 @@
           <li><span class="ck">✓</span><div><b>Secrets live in the Keychain</b><span>DNS tokens and OAuth client secrets are stored in the macOS Keychain and resolved at request time — never written into config files, never echoed.</span></div></li>
           <li><span class="ck">✓</span><div><b>Nothing applies until it validates</b><span>Every config is checked against the real Caddy binary before it's applied. Invalid edits are rejected atomically, and a good snapshot is kept to roll back to.</span></div></li>
           <li><span class="ck">✓</span><div><b>Authentication on the gate</b><span>Protected routes are enforced by an authorization policy, not left to the backend. Unauthenticated requests are redirected to sign-in, never silently passed through.</span></div></li>
+          <li><span class="ck">✓</span><div><b>A WAF in front of your services</b><span>Per-route OWASP Coraza ruleset (CRS v4). Detect mode logs what would fire without blocking anything; block mode denies it with a 403. Paranoia levels 1–4 let you tune aggression per route.</span></div></li>
           <li><span class="ck">✓</span><div><b>Automatic HTTPS, always on</b><span>Certificates are issued and renewed automatically. There is no "we'll fix TLS later" — it's part of enabling the gateway.</span></div></li>
           <li><span class="ck">✓</span><div><b>Direct data path, enforced</b><span>No third-party tunnels or relays in the data path, ever. Reachability is DDNS + your own port-forward. The trade-off is explicit; the privacy is real.</span></div></li>
         </ul>
@@ -512,7 +514,7 @@
           <div class="flow">
             <div class="flow-step"><span class="n">1</span><span class="lbl"><b>Visitor</b> hits https://lab4t.xyz</span></div>
             <div class="flow-step"><span class="n">2</span><span class="lbl"><b>Your router</b> forwards the port to your Mac</span></div>
-            <div class="flow-step"><span class="n">3</span><span class="lbl"><b>Macaddy</b> terminates TLS, checks auth, routes</span></div>
+            <div class="flow-step"><span class="n">3</span><span class="lbl"><b>Macaddy</b> terminates TLS, runs the WAF, checks auth, routes</span></div>
             <div class="flow-step"><span class="n">4</span><span class="lbl"><b>Your service</b> on the LAN responds</span></div>
           </div>
           <div class="flow-blocked">
