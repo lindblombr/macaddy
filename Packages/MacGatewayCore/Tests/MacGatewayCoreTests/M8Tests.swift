@@ -541,3 +541,124 @@ struct K8sRouteResolverTests {
         #expect(result == "gw.internal:80")
     }
 }
+
+
+// MARK: - Task 5: K8sRouteWatcher (poll → compare → last-known-good)
+
+@Suite("M8: route watcher", .serialized)
+struct K8sRouteWatcherTests {
+
+    /// Resolver stub: returns canned results per "namespace/name" key, or
+    /// throws when the key maps to an error string.
+    actor ResolverStub {
+        var results: [String: String] = [:]
+        var failures: [String: String] = [:]
+
+        func set(_ key: String, result: String) { results[key] = result }
+        func fail(_ key: String, message: String) { failures[key] = message }
+    }
+
+    /// The watcher talks to K8sResolving (the global protocol); stub it.
+    struct StubResolver: K8sResolving {
+        let stub: ResolverStub
+        func resolve(namespace: String, name: String, portHint: Int) async throws -> String {
+            let key = "\(namespace)/\(name)"
+            if let message = await stub.failures[key] {
+                throw K8sRouteResolverError.notFound(message)
+            }
+            guard let result = await stub.results[key] else {
+                throw K8sRouteResolverError.notFound("no stub for \(key)")
+            }
+            return result
+        }
+    }
+
+    @Test("First successful poll establishes last-known-good")
+    func firstPoll() async throws {
+        let stub = ResolverStub()
+        await stub.set("default/lab4t-web", result: "192.168.64.9:8080")
+        let watcher = K8sRouteWatcher(resolver: StubResolver(stub: stub))
+        let backend = K8sBackend(kubeconfigPath: "~/.kube/config", context: "kiac-dev",
+                                 namespace: "default", name: "lab4t-web")
+        let outcome = await watcher.pollOnce(backend, portHint: 8080)
+        #expect(outcome == .resolved("192.168.64.9:8080", changed: true))
+        #expect(watcher.lastKnownGood(backend) == "192.168.64.9:8080")
+    }
+
+    @Test("Re-poll with the same address is unchanged")
+    func unchanged() async throws {
+        let stub = ResolverStub()
+        await stub.set("default/lab4t-web", result: "192.168.64.9:8080")
+        let watcher = K8sRouteWatcher(resolver: StubResolver(stub: stub))
+        let backend = K8sBackend(kubeconfigPath: "~/.kube/config", context: nil,
+                                 namespace: "default", name: "lab4t-web")
+        _ = await watcher.pollOnce(backend, portHint: 8080)
+        let outcome = await watcher.pollOnce(backend, portHint: 8080)
+        #expect(outcome == .unchanged("192.168.64.9:8080"))
+    }
+
+    @Test("Cluster IP moved → resolved with changed:true (the kiac restart case)")
+    func ipMoved() async throws {
+        let stub = ResolverStub()
+        await stub.set("default/lab4t-web", result: "192.168.64.3:8080")
+        let watcher = K8sRouteWatcher(resolver: StubResolver(stub: stub))
+        let backend = K8sBackend(kubeconfigPath: "~/.kube/config", context: nil,
+                                 namespace: "default", name: "lab4t-web")
+        _ = await watcher.pollOnce(backend, portHint: 8080)   // .3
+        await stub.set("default/lab4t-web", result: "192.168.64.9:8080")  // cluster restarted
+        let outcome = await watcher.pollOnce(backend, portHint: 8080)
+        #expect(outcome == .resolved("192.168.64.9:8080", changed: true))
+        #expect(watcher.lastKnownGood(backend) == "192.168.64.9:8080")
+    }
+
+    @Test("CRITICAL: lookup failure keeps last-known-good and warns — never tears down a working route")
+    func failureKeepsLastKnownGood() async throws {
+        let stub = ResolverStub()
+        await stub.set("default/lab4t-web", result: "192.168.64.9:8080")
+        let watcher = K8sRouteWatcher(resolver: StubResolver(stub: stub))
+        let backend = K8sBackend(kubeconfigPath: "~/.kube/config", context: nil,
+                                 namespace: "default", name: "lab4t-web")
+        _ = await watcher.pollOnce(backend, portHint: 8080)
+        // Simulate the 2026-12-06 incident: API server unreachable mid-deploy.
+        await stub.fail("default/lab4t-web", message: "connection refused")
+        let outcome = await watcher.pollOnce(backend, portHint: 8080)
+        // Must NOT be a teardown; must carry the stale-but-working address.
+        if case .stale(let address, let why) = outcome {
+            #expect(address == "192.168.64.9:8080")
+            #expect(!why.isEmpty)
+        } else {
+            #expect(Bool(false), "expected .stale, got \(outcome)")
+        }
+        // Last-known-good survives the failure.
+        #expect(watcher.lastKnownGood(backend) == "192.168.64.9:8080")
+    }
+
+    @Test("Failure with NO last-known-good → error outcome (nothing to degrade to)")
+    func failureWithoutLKG() async throws {
+        let stub = ResolverStub()
+        let watcher = K8sRouteWatcher(resolver: StubResolver(stub: stub))
+        let backend = K8sBackend(kubeconfigPath: "~/.kube/config", context: nil,
+                                 namespace: "default", name: "never-resolved")
+        let outcome = await watcher.pollOnce(backend, portHint: 8080)
+        if case .error = outcome {
+            #expect(true)
+        } else {
+            #expect(Bool(false), "expected .error, got \(outcome)")
+        }
+        #expect(watcher.lastKnownGood(backend) == nil)
+    }
+
+    @Test("Each route is tracked independently")
+    func independentTracking() async throws {
+        let stub = ResolverStub()
+        await stub.set("default/a", result: "10.0.0.1:80")
+        await stub.set("default/b", result: "10.0.0.2:80")
+        let watcher = K8sRouteWatcher(resolver: StubResolver(stub: stub))
+        let a = K8sBackend(kubeconfigPath: "~/.kube/config", context: nil, namespace: "default", name: "a")
+        let b = K8sBackend(kubeconfigPath: "~/.kube/config", context: nil, namespace: "default", name: "b")
+        _ = await watcher.pollOnce(a, portHint: 80)
+        _ = await watcher.pollOnce(b, portHint: 80)
+        #expect(watcher.lastKnownGood(a) == "10.0.0.1:80")
+        #expect(watcher.lastKnownGood(b) == "10.0.0.2:80")
+    }
+}
