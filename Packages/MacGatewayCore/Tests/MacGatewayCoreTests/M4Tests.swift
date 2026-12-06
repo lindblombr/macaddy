@@ -99,14 +99,33 @@ struct M4RenderTests {
         #expect((rules[0]["conditions"] as? [String])?.first == "match roles authp/admin")
     }
 
-    @Test("route gets authenticator gate referencing the PORTAL name")
+    @Test("protected route gets the authorization (policy) gate, not the portal handler")
     func routeGate() throws {
         let data = try engine.render(baseConfig(), adminPort: 19090)
         let rs = try routes(data)
-        let handle = rs[0]["handle"] as! [[String: Any]]
-        #expect(handle.first?["handler"] as? String == "authenticator")
-        // CRITICAL: portal_name = portal, not policy (adapter bug we avoid).
-        #expect(handle.first?["portal_name"] as? String == "gw-portal")
+        // M4 fix (2026-12-06): routes[0] is the portal route (login path),
+        // routes[1] is the protected route. The protected route must carry the
+        // `authorization` handler (policy gate) — NOT `authenticator` (portal
+        // UI), which 404'd non-portal paths.
+        let protectedHandle = rs[1]["handle"] as! [[String: Any]]
+        #expect(protectedHandle.first?["handler"] as? String == "authorization")
+    }
+
+    @Test("login-path route serves the portal via the authenticator handler")
+    func portalRoute() throws {
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let rs = try routes(data)
+        // routes[0] = portal route matching the policy's auth url (default /login).
+        let match = rs[0]["match"] as! [[String: Any]]
+        let path = (match[0]["path"] as! [String]).first ?? ""
+        #expect(path.hasPrefix("/login"))
+        // Its handle is a subroute wrapping the authenticator (portal UI).
+        let outer = rs[0]["handle"] as! [[String: Any]]
+        #expect(outer.first?["handler"] as? String == "subroute")
+        let inner = outer[0]["routes"] as! [[String: Any]]
+        let ih = inner[0]["handle"] as! [[String: Any]]
+        #expect(ih.first?["handler"] as? String == "authenticator")
+        #expect(ih.first?["portal_name"] as? String == "gw-portal")
     }
 
     @Test("route.auth = .none opts the route out of the gate")
@@ -114,8 +133,9 @@ struct M4RenderTests {
         // Explicit RouteAuth.none — a bare .none would resolve to Optional.none.
         let data = try engine.render(baseConfig(routeAuth: RouteAuth.none), adminPort: 19090)
         let rs = try routes(data)
-        let handle = rs[0]["handle"] as! [[String: Any]]
-        #expect(handle.first?["handler"] as? String != "authenticator")
+        // The protected route (after the portal route) must NOT be gated.
+        let handle = rs[1]["handle"] as! [[String: Any]]
+        #expect(handle.first?["handler"] as? String != "authorization")
     }
 
     @Test("no auth configured → no security app, no gates (back-compat)")

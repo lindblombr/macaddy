@@ -82,11 +82,23 @@ public struct ConfigEngine: Sendable {
                     // means "inherit" → gate it when auth is enabled.
                     let optedOut = route.auth == RouteAuth.none
                     if let auth = config.auth, auth.isEnabled, !optedOut {
+                        // M4 fix (2026-12-06): protected routes get the
+                        // `authorization` handler (policy gate) — NOT
+                        // `authenticator` (the portal UI handler). The old
+                        // wiring sent unauthenticated requests to the portal's
+                        // page dispatcher, which 404'd any non-portal path
+                        // ("Authentication Portal - Page Not Found"). The
+                        // `authorization` handler 302s to the policy's auth url
+                        // (login path) instead — probe-verified at runtime:
+                        // `authorize with <policy>` adapts to
+                        // {"handler":"authorization","route_matcher":"*"} and
+                        // takes NO policy_name (policy resolved from the
+                        // security app config).
                         let gated = rendered.map { entry -> [String: Any] in
                             var e = entry
                             var handle = e["handle"] as? [[String: Any]] ?? []
-                            if handle.first?["handler"] as? String != "authenticator" {
-                                handle.insert(Self.authenticatorHandler(portalName: auth.portal.name), at: 0)
+                            if handle.first?["handler"] as? String != "authorization" {
+                                handle.insert(Self.authorizationHandler(policyName: auth.policy.name), at: 0)
                                 e["handle"] = handle
                             }
                             return e
@@ -123,6 +135,28 @@ public struct ConfigEngine: Sendable {
                     }
                 }
             }
+
+            // M4: the login portal must be served under the policy's auth url
+            // (default /login) via the `authenticator` handler — the same
+            // handler the Caddyfile adapter emits for
+            // `route /login* { authenticate with <portal> }` (canonical form
+            // probe-verified 2026-12-06). Emitted ONCE per listener, ahead of
+            // the gated routes, so it wins the match. Without it the portal
+            // has no page to serve and logins 404.
+            if let auth = config.auth, auth.isEnabled {
+                let loginPath = auth.policy.authURLPath.isEmpty ? "/login" : auth.policy.authURLPath
+                let portalRoute: [String: Any] = [
+                    "match": [["path": ["\(loginPath)*"]]],
+                    "handle": [[
+                        "handler": "subroute",
+                        "routes": [[
+                            "handle": [Self.authenticatorHandler(portalName: auth.portal.name)],
+                        ]],
+                    ]],
+                ]
+                routes.insert(portalRoute, at: 0)
+            }
+
             if routes.isEmpty {
                 throw ConfigError.noRoutes(listenerPort: listener.port)
             }
@@ -413,6 +447,18 @@ public struct ConfigEngine: Sendable {
     /// this wrong ("portal not found"); correct rendering validates.
     static func authenticatorHandler(portalName: String) -> [String: Any] {
         ["handler": "authenticator", "portal_name": portalName, "route_matcher": "*"]
+    }
+
+    /// The route-level POLICY gate handler (M4 fix 2026-12-06). This is what
+    /// `authorize with <policy>` compiles to: an unauthenticated request is
+    /// 302'd to the policy's auth url. The gate is pinned by
+    /// `gatekeeper_name` = the POLICY name (plugin_authz.go: the gatekeeper is
+    /// the policy's runtime object; omitting it fails provisioning with
+    /// "gatekeeper not found" — probe-verified). Used on PROTECTED routes;
+    /// `authenticatorHandler` serves the portal UI and belongs only on the
+    /// login-path route.
+    static func authorizationHandler(policyName: String) -> [String: Any] {
+        ["handler": "authorization", "route_matcher": "*", "gatekeeper_name": policyName]
     }
 
     /// Render one model route → 1 or 2 Caddy route entries.
