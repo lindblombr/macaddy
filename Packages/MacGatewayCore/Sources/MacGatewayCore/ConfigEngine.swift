@@ -461,6 +461,18 @@ public struct ConfigEngine: Sendable {
             "api_key_header_name": "X-Api-Key",
             "auth_realm_header_name": "X-Auth-Realm",
         ]
+        // M4 fix (2026-12-06): give the POLICY an explicit crypto keystore
+        // config so it provisions deterministically and matches the canonical
+        // Caddyfile-adapter shape. PolicyConfig.Validate() rebuilds the
+        // structured CryptoKeyStoreConfig from RawCryptoKeyStoreConfig, so the
+        // raw-directive form is what must be rendered. Without it the gate
+        // relies on library defaults; the auto-generated tag/algo here match
+        // the portal's (default/ES512), and both share the persistent state
+        // store, so the signing/verification key is consistent. (Probe-verified
+        // against the real binary: this shape validates.)
+        policyJSON["raw_crypto_key_store_config"] = [
+            "crypto default token lifetime \(auth.portal.tokenLifetimeSeconds)",
+        ]
         if !auth.policy.bypassPrefixes.isEmpty {
             policyJSON["bypass_configs"] = auth.policy.bypassPrefixes.map {
                 ["match_type": "prefix", "uri": $0]

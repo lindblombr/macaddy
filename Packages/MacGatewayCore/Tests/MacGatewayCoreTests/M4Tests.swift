@@ -117,6 +117,21 @@ struct M4RenderTests {
         #expect(entry["path"] as? String == "/")
     }
 
+    @Test("policy carries an explicit crypto keystore config")
+    func policyCryptoKeystore() throws {
+        // M4 fix (2026-12-06): the policy must render raw_crypto_key_store_config
+        // (the form PolicyConfig.Validate() consumes — it rebuilds the
+        // structured field from raw directives). Without it the gate provisions
+        // on library defaults; matching the canonical adapter shape keeps the
+        // signing key consistent with the portal via the shared state store.
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let sec = try securityConfig(data)
+        let policies = sec["authorization_policies"] as! [[String: Any]]
+        let raw = policies[0]["raw_crypto_key_store_config"] as? [String]
+        #expect(raw != nil, "policy must carry raw_crypto_key_store_config")
+        #expect(raw?.contains { $0.hasPrefix("crypto default token lifetime") } == true)
+    }
+
     @Test("protected route gets the authorization (policy) gate, not the portal handler")
     func routeGate() throws {
         let data = try engine.render(baseConfig(), adminPort: 19090)

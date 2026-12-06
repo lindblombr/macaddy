@@ -885,6 +885,9 @@ final class GatewayAppModel {
     private(set) var accessBuckets: [AccessLogMetrics.Bucket] = []
     private(set) var globalStatusCounts: [String: Int] = [:]
     private(set) var accessMetricsLoading = false
+    /// Recent individual access-log records (newest last), for the raw
+    /// per-request viewer. Capped to keep memory bounded.
+    private(set) var accessRecords: [AccessLogMetrics.Record] = []
 
     /// Metrics time range (user-selectable). `rawBytes` bounds the log tail
     /// read; `bucketSeconds` is the timeline aggregation granularity.
@@ -961,6 +964,7 @@ final class GatewayAppModel {
             accessBuckets = []
             globalStatusCounts = [:]
             accessTimeline = []
+            accessRecords = []
             return
         }
         defer { try? handle.close() }
@@ -981,6 +985,9 @@ final class GatewayAppModel {
         accessBuckets = parser.aggregate(records, config: config)
         globalStatusCounts = parser.globalStatusCounts(records)
         accessTimeline = Self.buildTimeline(records, range: range, now: Date())
+        // Retain the most recent records (newest last) for the per-request
+        // viewer. Capped so a wide time range can't blow up memory.
+        accessRecords = Array(records.suffix(1000))
     }
 
     /// Status-class counts bucketed by the range's granularity, newest last,

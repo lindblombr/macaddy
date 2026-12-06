@@ -19,6 +19,7 @@ struct ContentView: View {
                 Label("Doctor", systemImage: "stethoscope").tag(Panel.doctor)
                 Label("History", systemImage: "clock.arrow.circlepath").tag(Panel.history)
                 Label("Config", systemImage: "doc.text.magnifyingglass").tag(Panel.config)
+                Label("Requests", systemImage: "list.bullet.rectangle").tag(Panel.requests)
                 Label("Logs", systemImage: "text.alignleft").tag(Panel.logs)
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190)
@@ -34,6 +35,7 @@ struct ContentView: View {
             case .doctor: DoctorView(model: model)
             case .history: HistoryView(model: model)
             case .config: ConfigView(model: model)
+            case .requests: AccessLogView(model: model)
             case .logs: LogsView(model: model)
             }
         }
@@ -49,5 +51,5 @@ struct ContentView: View {
         }
     }
 
-    enum Panel: Hashable { case overview, listeners, tls, ddns, auth, activity, metrics, doctor, history, config, logs }
+    enum Panel: Hashable { case overview, listeners, tls, ddns, auth, activity, metrics, doctor, history, config, requests, logs }
 }
