@@ -742,7 +742,21 @@ final class GatewayAppModel {
         let expectedVersion = Self.expectedCaddyVersion
 
         // Cert expiry from the app's cert store.
-        let certExpiry = CertScanner().scanCerts(certsRoot: paths.certsDir)
+        // Only report on certs whose hostname is actually referenced by a
+        // configured vhost. Caddy caches internal certs in the same store
+        // (local/localhost, pki/authorities root+intermediate) that are NOT
+        // ACME-issued for our vhosts and would otherwise trip the expiry
+        // warning. Filtering by configured hosts matches the user's rule:
+        // "we don't reference their subjects, so ignore them."
+        let configuredHosts = Set(
+            config.listeners.flatMap { $0.vhosts.flatMap { $0.hosts } }
+        )
+        let allCertExpiry = CertScanner().scanCerts(certsRoot: paths.certsDir)
+        // If no vhost names a host (catch-all config), don't filter — report
+        // everything rather than silently hiding real expiry problems.
+        let certExpiry = configuredHosts.isEmpty
+            ? allCertExpiry
+            : allCertExpiry.filter { configuredHosts.contains($0.key) }
 
         // DDNS freshness from the activity feed.
         let ddnsEnabled = config.ddns?.enabled == true
