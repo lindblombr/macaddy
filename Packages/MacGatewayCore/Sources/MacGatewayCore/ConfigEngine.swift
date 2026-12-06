@@ -73,7 +73,12 @@ public struct ConfigEngine: Sendable {
 
             for vhost in listener.vhosts {
                 for route in vhost.routes {
-                    guard !route.upstreams.isEmpty else {
+                    // M8: a route declaring a k8s back-end is allowed to have
+                    // no upstreams yet — the watcher resolves it after apply.
+                    // Rendering it then emits a temporary 503 route instead of
+                    // refusing the whole config (which would block the very
+                    // apply that carries the declaration).
+                    if route.upstreams.isEmpty, route.k8sBackend == nil {
                         throw ConfigError.emptyUpstreams(vhostID: vhost.id, routeID: route.id)
                     }
                     let rendered = try Self.renderRoute(route, vhostHosts: vhost.hosts)
@@ -571,17 +576,6 @@ public struct ConfigEngine: Sendable {
 
     /// Render one model route → 1 or 2 Caddy route entries.
     static func renderRoute(_ route: Route, vhostHosts: [String]) throws -> [[String: Any]] {
-        // M8 (SPEC VH-10): a k8s-declared route with no resolved upstreams has
-        // nothing to dial — fail loud rather than render a broken proxy. The
-        // watcher owns resolution; an empty upstreams list here means it has
-        // never resolved (or last-known-good was dropped), which is a config
-        // error the user must see, not a silent 502 at request time.
-        if route.k8sBackend != nil, route.upstreams.isEmpty {
-            throw ConfigError.k8sBackendUnresolved(
-                namespace: route.k8sBackend?.namespace ?? "?",
-                name: route.k8sBackend?.name ?? "?")
-        }
-
         // Base matchers: host + path.
         var matchers: [[String: Any]] = []
         if !vhostHosts.isEmpty {
@@ -589,6 +583,24 @@ public struct ConfigEngine: Sendable {
         }
         if !route.pathPrefix.isEmpty {
             matchers.append(["path": [route.pathPrefix]])
+        }
+
+        // M8 (SPEC VH-10): a k8s-declared route with no resolved upstreams
+        // renders a temporary 503 — the watcher will re-resolve and re-render
+        // within one poll interval. Failing the whole config here would block
+        // the apply that carries the declaration itself (chicken-and-egg).
+        if route.k8sBackend != nil, route.upstreams.isEmpty {
+            let ns = route.k8sBackend?.namespace ?? "?"
+            let name = route.k8sBackend?.name ?? "?"
+            return [[
+                "match": matchers,
+                "handle": [[
+                    "handler": "static_response",
+                    "status_code": 503,
+                    "status_text": "k8s backend resolving",
+                    "body": "503: k8s back-end \(ns)/\(name) has not resolved yet; the gateway will retry automatically.",
+                ]],
+            ]]
         }
 
         // IP filter: deny → earlier sibling route returning 403; allow → extra matcher.

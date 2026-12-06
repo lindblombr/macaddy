@@ -343,18 +343,28 @@ struct K8sRouteModelTests {
         #expect(text.contains("192.168.64.5:8080"))
     }
 
-    @Test("Render: k8s route with NO resolved upstreams is a config error (fail loud)")
+    @Test("Render: unresolved k8s route renders a 503 placeholder (not a throw)")
     func renderUnresolved() throws {
+        // Chicken-and-egg fix: the apply that carries the declaration must
+        // not be blocked by the route having no resolution yet. Render emits
+        // a temporary 503; the watcher re-resolves and re-renders.
         var route = Route(pathPrefix: "/lab4t/*", upstreams: [])
         route.k8sBackend = K8sBackend(kubeconfigPath: "~/.kube/config",
                                       context: "kiac-dev",
                                       namespace: "default",
                                       name: "lab4t-web")
-        // The empty-upstreams guard in render() fires before renderRoute;
-        // renderRoute itself must also refuse to emit a proxy with no dial.
-        #expect(throws: (any Error).self) {
-            _ = try ConfigEngine.renderRoute(route, vhostHosts: ["lab4t.xyz"])
-        }
+        let entries = try ConfigEngine.renderRoute(route, vhostHosts: ["lab4t.xyz"])
+        #expect(entries.count == 1)
+        let json = try JSONSerialization.data(withJSONObject: entries)
+        let text = String(data: json, encoding: .utf8)!
+        #expect(text.contains("503"))
+        #expect(text.contains("lab4t-web"))
+        // And the whole-config render must not throw for this route either.
+        let config = GatewayConfig(listeners: [
+            Listener(port: 8080, vhosts: [VHost(hosts: ["lab4t.xyz"], routes: [route])])
+        ])
+        let engine = ConfigEngine(binaryURL: URL(fileURLWithPath: "/usr/bin/true"))
+        _ = try engine.render(config, adminPort: 19090)
     }
 }
 
@@ -745,5 +755,85 @@ struct DoctorK8sTests {
             ])
         #expect(report.checks.contains { $0.id == "k8s-default/lab4t-web" })
         #expect(report.worstStatus == .fail)
+    }
+}
+
+
+// MARK: - Bug fix B: CA-anchored trust evaluation (kubeconfig-CA-only policy)
+
+@Suite("M8: trust evaluation", .serialized)
+struct TrustEvaluationTests {
+
+    /// Generate a CA + server leaf with openssl (SAN includes an IP, the way
+    /// kiac/kubeadm API certs do). Returns (caPEM, leafPEM) or nil when
+    /// openssl is unavailable (test skips).
+    func makeChain() -> (ca: Data, leaf: Data)? {
+        let dir = NSTemporaryDirectory() + "m8-trust-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+
+        func run(_ args: [String]) -> Bool {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+            p.arguments = args
+            p.standardOutput = Pipe(); p.standardError = Pipe()
+            do { try p.run(); p.waitUntilExit() } catch { return false }
+            return p.terminationStatus == 0
+        }
+
+        // CA
+        guard run(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/ca-key.pem",
+                   "-out", dir + "/ca.pem", "-days", "1", "-subj", "/CN=m8-test-ca"]) else { return nil }
+        // Leaf signed by the CA, SAN with the API server IP.
+        guard run(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/leaf-key.pem",
+                   "-out", dir + "/leaf.csr", "-subj", "/CN=kubernetes"]) else { return nil }
+        let sanConf = dir + "/san.cnf"
+        let sanText = """
+        [req]
+        req_extensions = v3_req
+        [v3_req]
+        subjectAltName = IP:192.168.64.5
+        """
+        try? sanText.write(toFile: sanConf, atomically: true, encoding: .utf8)
+        guard run(["x509", "req", "-in", dir + "/leaf.csr", "-CA", dir + "/ca.pem",
+                   "-CAkey", dir + "/ca-key.pem", "-CAcreateserial",
+                   "-extfile", sanConf, "-out", dir + "/leaf.pem", "-days", "1"]) else { return nil }
+
+        guard let ca = try? Data(contentsOf: URL(fileURLWithPath: dir + "/ca.pem")),
+              let leaf = try? Data(contentsOf: URL(fileURLWithPath: dir + "/leaf.pem")) else { return nil }
+        return (ca, leaf)
+    }
+
+    @Test("Chain signed by the kubeconfig CA evaluates true (anchored on it only)")
+    func caAnchoredChainPasses() throws {
+        guard let chain = makeChain() else { return } // openssl unavailable — skip
+        let (ca, leaf) = chain
+        let caCert = SecCertificateCreateWithData(nil, ca as CFData)!
+        let leafCert = SecCertificateCreateWithData(nil, leaf as CFData)!
+        #expect(KubeClient.evaluate(serverChain: [leafCert], caDER: ca) == true)
+        _ = caCert
+    }
+
+    @Test("Chain from a DIFFERENT CA evaluates false even if system-trusted")
+    func foreignCARejected() throws {
+        guard let chainA = makeChain(), let chainB = makeChain() else { return }
+        let (_, leafA) = chainA
+        let (_, leafB) = chainB   // second, unrelated CA
+        // The leaf from CA-B presented against CA-A's anchor must fail.
+        let leafBCert = SecCertificateCreateWithData(nil, leafB as CFData)!
+        #expect(KubeClient.evaluate(serverChain: [leafBCert], caDER: leafA) == false)
+    }
+
+    @Test("Empty chain → false (no crash)")
+    func emptyChain() throws {
+        #expect(KubeClient.evaluate(serverChain: [], caDER: Data("x".utf8)) == false)
+    }
+
+    @Test("Garbage CA data → false (no crash)")
+    func garbageCA() throws {
+        guard let chain = makeChain() else { return }
+        let (_, leaf) = chain
+        let leafCert = SecCertificateCreateWithData(nil, leaf as CFData)!
+        #expect(KubeClient.evaluate(serverChain: [leafCert], caDER: Data("not a ca".utf8)) == false)
     }
 }

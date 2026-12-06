@@ -792,12 +792,27 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
-    func addRoute(to vhostID: UUID, in listenerID: UUID, pathPrefix: String, dial: String) {
+    /// Add a route. `dial` may be empty: a route with no upstream and no k8s
+    /// declaration is an explicit "backend not configured yet" state (the
+    /// feature sheet opens immediately so the user can pick a Kubernetes
+    /// back-end or enter a host). Rendering such a route fails with the
+    /// existing emptyUpstreams error until it is configured — visible, not
+    /// silent. Returns the new route's id so the caller can open its editor.
+    @discardableResult
+    func addRoute(to vhostID: UUID, in listenerID: UUID, pathPrefix: String, dial: String) -> UUID? {
         guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }),
-              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }) else { return }
-        config.listeners[li].vhosts[vi].routes.append(
-            Route(pathPrefix: pathPrefix, upstreams: [Upstream(dial: dial)]))
-        Task { await applyConfig() }
+              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }) else { return nil }
+        let route = Route(pathPrefix: pathPrefix,
+                          upstreams: dial.isEmpty ? [] : [Upstream(dial: dial)])
+        config.listeners[li].vhosts[vi].routes.append(route)
+        persistModel()
+        // Only apply when the route is immediately renderable. A dial-less
+        // route is "backend not configured yet" — the feature sheet opens
+        // next, and its apply (host edit or k8s declaration) carries it.
+        if !dial.isEmpty {
+            Task { await applyConfig() }
+        }
+        return route.id
     }
 
     func updateUpstream(_ upstream: Upstream, in listenerID: UUID, vhostID: UUID, routeID: UUID) {

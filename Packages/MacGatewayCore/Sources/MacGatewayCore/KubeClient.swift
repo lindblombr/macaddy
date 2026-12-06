@@ -62,23 +62,22 @@ final class KubeSessionDelegate: NSObject, URLSessionDelegate, @unchecked Sendab
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        // Fail closed: only trust the server if its chain validates against
-        // the kubeconfig CA. SecTrustEvaluateWithError is the modern API.
-        var error: CFError?
-        let ok = SecTrustEvaluateWithError(serverTrust, &error)
-        if ok, let caDER {
-            // Extra pin: the server chain must contain our CA cert.
-            if let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
-               let caCert = SecCertificateCreateWithData(nil, caDER as CFData) {
-                let caBytes = SecCertificateCopyData(caCert) as Data
-                let pins = chain.contains { SecCertificateCopyData($0) as Data == caBytes }
-                if !pins {
-                    completionHandler(.cancelAuthenticationChallenge, nil)
-                    return
-                }
-            }
+        // Fail closed against the KUBECONFIG CA — not the system trust store.
+        // (Bug fix 2026-12-06: evaluating against system anchors cancelled
+        // every handshake for home-lab clusters whose CA lives only in the
+        // kubeconfig, so namespace lookups silently returned nothing.)
+        guard let caDER else {
+            // No CA configured — the client refuses to connect upstream
+            // (trustAnchorPresent), so this should be unreachable. Cancel.
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
         }
-        guard ok else {
+        guard let serverChain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
+              !serverChain.isEmpty else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        guard KubeClient.evaluate(serverChain: serverChain, caDER: caDER) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
@@ -192,6 +191,27 @@ public struct KubeClient: Sendable {
             return String(text.prefix(200))
         }
         return "(empty body)"
+    }
+
+    /// Evaluate a server certificate chain against a CA, anchored ONLY on
+    /// that CA (system trust store ignored — fail closed). Pure + testable.
+    ///
+    /// Strategy: rebuild a trust from the server's presented chain, set the
+    /// kubeconfig CA as the sole anchor, evaluate with basic X509 policy
+    /// (cluster APIs are commonly addressed by IP; the CA anchor is the real
+    /// trust boundary). Returns false on any failure — callers cancel.
+    static func evaluate(serverChain: [SecCertificate], caDER: Data) -> Bool {
+        guard let caCert = SecCertificateCreateWithData(nil, caDER as CFData),
+              !serverChain.isEmpty else { return false }
+        var trust: SecTrust?
+        let chainArray = serverChain as NSArray
+        let policies = [SecPolicyCreateBasicX509()] as NSArray
+        let createStatus = SecTrustCreateWithCertificates(chainArray, policies, &trust)
+        guard createStatus == errSecSuccess, let trust else { return false }
+        SecTrustSetAnchorCertificates(trust, [caCert] as NSArray)
+        SecTrustSetAnchorCertificatesOnly(trust, true)
+        var evalError: CFError?
+        return SecTrustEvaluateWithError(trust, &evalError)
     }
 
     /// Build a SecIdentity from PEM cert + key.

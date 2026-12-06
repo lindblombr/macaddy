@@ -238,14 +238,22 @@ struct ListenersView: View {
 
             HStack(spacing: 8) {
                 TextField("Path prefix", text: $newPrefix).frame(width: 120)
-                TextField("Backend host:port", text: $newDial)
+                TextField("Backend host:port (optional — set later in the route editor)", text: $newDial)
                 Button("Add route") {
-                    model.addRoute(to: vhost.id, in: listenerID,
-                                   pathPrefix: newPrefix.isEmpty ? "/*" : newPrefix,
-                                   dial: newDial)
+                    // Dial optional: an empty dial creates an unconfigured
+                    // route and opens its editor immediately, where the user
+                    // can pick a Kubernetes HTTPRoute backend (bug fix
+                    // 2026-12-06: previously a host:port was required first).
+                    let routeID = model.addRoute(
+                        to: vhost.id, in: listenerID,
+                        pathPrefix: newPrefix.isEmpty ? "/*" : newPrefix,
+                        dial: newDial)
                     newDial = ""
+                    if let routeID {
+                        featureRoute = FeatureTarget(listenerID: listenerID,
+                                                     vhostID: vhost.id, routeID: routeID)
+                    }
                 }
-                .disabled(newDial.isEmpty)
             }
             .textFieldStyle(.roundedBorder)
             .font(.callout)
