@@ -310,12 +310,34 @@ final class GatewayAppModel {
         }
     }
 
+    /// KubeClientError -> human String (the enum isn't LocalizedError, so
+    /// localizedDescription alone was useless — users saw bare "KubeClientError
+    /// Error 1"). bug fix 2026-12-06.
+    static func describe(_ error: Error) -> String {
+        if let e = error as? KubeClientError {
+            switch e {
+            case .api(let status, let message):
+                return "Kubernetes API returned HTTP \(status): \(message)"
+            case .forbidden(let message):
+                return "Kubernetes API denied access: \(message)"
+            case .unreachable(let why):
+                return "Kubernetes API unreachable: \(why)"
+            case .noTrustAnchor:
+                return "Kubeconfig has no certificate-authority-data — refusing to connect (TLS is fail-closed)."
+            }
+        }
+        if let e = error as? K8sRouteResolverError {
+            return e.description
+        }
+        return error.localizedDescription
+    }
+
     /// Humanize a dropdown failure for the UI. The important case: macOS
     /// Local Network privacy denial surfaces as "The Internet connection
     /// appears to be offline" — which is misleading for a cluster on
     /// bridge100. Name the real cause when we can detect it.
     static func humanizeK8sError(_ error: Error) -> String {
-        let text = error.localizedDescription
+        let text = describe(error)
         if text.contains("offline") || text.contains("cancelled") || text.contains("prohibited") {
             return "Connection blocked — macOS Local Network access is likely denied for Macaddy. Allow it in System Settings → Privacy & Security → Local Network (then relaunch). \(text)"
         }

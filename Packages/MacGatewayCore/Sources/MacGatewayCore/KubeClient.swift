@@ -260,6 +260,14 @@ public struct KubeClient: Sendable {
     /// typed). Garbage input must never trap (tested).
     static func identity(certificatePEM: Data, keyPEM: Data) -> SecIdentity? {
         guard !certificatePEM.isEmpty, !keyPEM.isEmpty else { return nil }
+        // bug fix 2026-12-06 ("KubeClientError Error 1"): the guard cert must
+        // be DER — SecCertificateCreateWithData is DER-only and kubeconfigs
+        // carry PEM. The un-normalized PEM made this guard bail, identity()
+        // returned nil, requests went ANONYMOUS, and the API answered 401.
+        // The sequence import below still gets the original PEM+PEM shape
+        // (probe-verified working); only the guard is normalized.
+        guard let guardDER = derFromCertificate(certificatePEM),
+              SecCertificateCreateWithData(nil, guardDER as CFData) != nil else { return nil }
         let sequence = certificatePEM + keyPEM
         var format: SecExternalFormat = .formatPEMSequence
         var itemType: SecExternalItemType = .itemTypePrivateKey

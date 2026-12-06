@@ -900,3 +900,58 @@ struct TrustEvaluationTests {
         #expect(SecCertificateCreateWithData(nil, derCA as CFData) != nil)
     }
 }
+
+
+// MARK: - Error 1 regression: client identity from a REAL kubeconfig pair
+
+@Suite("M8: real kubeconfig identity", .serialized)
+struct RealKubeconfigIdentityTests {
+
+    @Test("identity() forms from the user's actual kubeconfig cert+key (PEM pair)")
+    func realPairFormsIdentity() throws {
+        // The exact input that produced "KubeClientError Error 1" (401):
+        // kubeconfig client-certificate-data is base64-encoded PEM. The old
+        // guard used SecCertificateCreateWithData(PEM) -> NIL -> identity()
+        // bailed -> anonymous requests -> API 401.
+        let url = URL(fileURLWithPath: NSHomeDirectory() + "/.kube/config")
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let kc = try KubeConfig.load(from: url)
+        let ctxName = kc.currentContext ?? kc.contexts.keys.sorted().first!
+        let target = try kc.target(context: ctxName)
+        guard let certB64 = target.clientCertificateData,
+              let keyB64 = target.clientKeyData else { return }
+        let certPEM = try #require(Data(base64Encoded: certB64))
+        let keyPEM = try #require(Data(base64Encoded: keyB64))
+        let identity = KubeClient.identity(certificatePEM: certPEM, keyPEM: keyPEM)
+        #expect(identity != nil, "real kubeconfig PEM pair must form a SecIdentity")
+        if let identity {
+            var outKey: SecKey?
+            #expect(SecIdentityCopyPrivateKey(identity, &outKey) == errSecSuccess)
+            #expect(outKey != nil)
+        }
+    }
+
+    @Test("identity() normalizes PEM cert (synthetic pair, no kubeconfig needed)")
+    func syntheticPairFormsIdentity() throws {
+        // openssl PEM pair: the guard must DER-normalize before the check.
+        let dir = NSTemporaryDirectory() + "m8-id-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        func run(_ args: [String]) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+            p.arguments = args
+            p.standardOutput = Pipe(); p.standardError = Pipe()
+            try p.run(); p.waitUntilExit()
+            guard p.terminationStatus == 0 else {
+                throw NSError(domain: "idtest", code: Int(p.terminationStatus), userInfo: nil)
+            }
+        }
+        try run(["req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", dir + "/key.pem", "-out", dir + "/cert.pem",
+                 "-days", "1", "-subj", "/CN=m8-id"])
+        let cert = try Data(contentsOf: URL(fileURLWithPath: dir + "/cert.pem"))
+        let key = try Data(contentsOf: URL(fileURLWithPath: dir + "/key.pem"))
+        #expect(KubeClient.identity(certificatePEM: cert, keyPEM: key) != nil)
+    }
+}
