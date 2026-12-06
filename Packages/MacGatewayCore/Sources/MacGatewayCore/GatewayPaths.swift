@@ -39,6 +39,9 @@ public struct GatewayPaths: Sendable {
     public var activityLog: URL { logsDir.appendingPathComponent("activity.jsonl") }
     /// HTTP access log (M7): Caddy JSON access records, tailed for metrics.
     public var accessLog: URL { logsDir.appendingPathComponent("access.log") }
+    /// Persisted runtime log history (survives restarts; the in-memory ring
+    /// is capped, this file keeps the tail across app launches).
+    public var runtimeLog: URL { logsDir.appendingPathComponent("runtime.log") }
     /// PID file for the running proxy child (orphan-reap, see ProxyRuntime).
     public var caddyPID: URL { configDir.appendingPathComponent("caddy.pid") }
 

@@ -1021,5 +1021,99 @@ final class GatewayAppModel {
     private func appendLog(_ line: LogLine) {
         logs.append(line)
         if logs.count > 500 { logs.removeFirst(logs.count - 500) }
+        // Persist the tail so history survives restarts (disk mirror of the
+        // ring; capped at 5000 lines / ~4 MB).
+        persistLogLine(line)
+    }
+
+    private func persistLogLine(_ line: LogLine) {
+        let url = paths.runtimeLog
+        let ts = line.timestamp.map {
+            ISO8601DateFormatter().string(from: $0)
+        } ?? ""
+        let detail = line.errorDetail.map { " | error=\($0)" } ?? ""
+        let entry = "\(ts)\t\(line.level)\t\(line.logger ?? "")\t\(line.message)\(detail)\n"
+        guard let data = entry.data(using: .utf8) else { return }
+        // Append; when the file grows past ~4 MB, trim to the last 5000 lines.
+        if (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0 > 4_000_000 {
+            trimRuntimeLog()
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
+    private func trimRuntimeLog() {
+        guard let text = try? String(contentsOf: paths.runtimeLog, encoding: .utf8) else { return }
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.count > 5000 { lines = lines.suffix(5000) }
+        try? lines.joined(separator: "\n").data(using: .utf8)?.write(to: paths.runtimeLog)
+    }
+
+    /// Reload persisted log history into the in-memory ring (called when the
+    /// Logs panel appears, so logs survive app restarts).
+    func reloadLogHistory() {
+        guard let text = try? String(contentsOf: paths.runtimeLog, encoding: .utf8),
+              !text.isEmpty else { return }
+        let iso = ISO8601DateFormatter()
+        var parsed: [LogLine] = []
+        for raw in text.split(separator: "\n") {
+            let parts = raw.split(separator: "\t", omittingEmptySubsequences: false)
+            guard parts.count >= 4 else { continue }
+            let ts = iso.date(from: String(parts[0]))
+            let level = String(parts[1])
+            let logger = parts[2].isEmpty ? nil : String(parts[2])
+            var message = String(parts[3])
+            var errorDetail: String?
+            if let sep = message.range(of: " | error=") {
+                errorDetail = String(message[message.index(after: sep.upperBound)...])
+                message = String(message[message.startIndex..<sep.lowerBound])
+            }
+            parsed.append(LogLine(timestamp: ts, level: level, logger: logger,
+                                  message: message, errorDetail: errorDetail))
+        }
+        // Only replace if we have nothing live yet (avoid clobbering a running
+        // session's stream with stale history).
+        if logs.isEmpty {
+            logs = Array(parsed.suffix(500))
+        }
+    }
+
+    func clearLogs() {
+        logs.removeAll()
+        try? FileManager.default.removeItem(at: paths.runtimeLog)
+    }
+
+    // MARK: - Effective config viewer
+
+    private(set) var effectiveConfigText: String?
+    private(set) var effectiveConfigLoading = false
+    private(set) var effectiveConfigError: String?
+
+    /// Fetch the RUNNING config from Caddy's admin API (GET /config/) — the
+    /// true effective configuration, including anything Caddy normalized.
+    func refreshEffectiveConfig() async {
+        effectiveConfigLoading = true
+        effectiveConfigError = nil
+        defer { effectiveConfigLoading = false }
+        let client = CaddyAdminClient(port: adminPort)
+        do {
+            let data = try await client.currentConfig()
+            if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let pretty = try? JSONSerialization.data(withJSONObject: obj,
+                                                         options: [.prettyPrinted, .sortedKeys]),
+               let text = String(data: pretty, encoding: .utf8) {
+                effectiveConfigText = text
+            } else {
+                effectiveConfigText = String(data: data, encoding: .utf8) ?? "(undecodable)"
+            }
+        } catch {
+            effectiveConfigError = "Could not fetch config from the admin API: \(error.localizedDescription)"
+            effectiveConfigText = nil
+        }
     }
 }
