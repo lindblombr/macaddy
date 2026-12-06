@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Macaddy — Releases</title>
+<meta name="description" content="Macaddy release history — features, enhancements, bug fixes, and security fixes.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {{
+    --bg-0:#0B1220; --bg-1:#101B30; --card:#131F36; --line:#22304A; --line-soft:#1B2740;
+    --ink:#E9EFF5; --ink-dim:#A7B6C6; --ink-faint:#6E8093;
+    --accent:#4FB8AE; --accent-hi:#7FD4CB;
+  }}
+  *{{box-sizing:border-box;margin:0;padding:0}}
+  body{{background:var(--bg-0);color:var(--ink);font-family:'Space Grotesk',system-ui,sans-serif;line-height:1.55}}
+  .mono{{font-family:'JetBrains Mono',monospace}}
+  .wrap{{max-width:880px;margin:0 auto;padding:0 24px}}
+  .topline{{border-bottom:1px solid var(--line-soft);padding:12px 0;font-size:.85rem}}
+  .topline .wrap{{display:flex;justify-content:space-between;align-items:center}}
+  .topline a{{color:var(--ink-dim);text-decoration:none}}
+  .topline a:hover{{color:var(--ink)}}
+  .topline .sp{{color:var(--ink-faint);font-family:'JetBrains Mono',monospace;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase}}
+  header{{padding:56px 0 28px}}
+  h1{{font-size:2.1rem;font-weight:700;letter-spacing:-.01em}}
+  h1 .accent{{color:var(--accent)}}
+  .sub{{color:var(--ink-dim);margin-top:10px;max-width:60ch}}
+  .legend{{display:flex;gap:10px;flex-wrap:wrap;margin:22px 0 8px}}
+  .pill{{font-family:'JetBrains Mono',monospace;font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;
+         padding:4px 10px;border-radius:999px;border:1px solid}}
+  .pill.feature{{color:#7FE3B0;border-color:#2C5C46;background:#12271E}}
+  .pill.enhancement{{color:#8FC7FF;border-color:#2C4A66;background:#101E2E}}
+  .pill.bugfix{{color:#FFD28F;border-color:#66512C;background:#2A2110}}
+  .pill.security{{color:#FF9E9E;border-color:#66302C;background:#2E1412}}
+  section{{padding:26px 0;border-top:1px solid var(--line-soft)}}
+  section h2{{font-size:1.25rem;font-weight:700;display:flex;align-items:center;gap:10px}}
+  .rel{{margin-top:22px}}
+  .rel-date{{font-family:'JetBrains Mono',monospace;font-size:.75rem;color:var(--ink-faint);letter-spacing:.06em}}
+  .rel h3{{font-size:1.02rem;font-weight:600;margin:4px 0 8px}}
+  ul{{list-style:none}}
+  li{{padding:7px 0 7px 18px;position:relative;color:var(--ink-dim);border-bottom:1px dashed var(--line-soft);font-size:.95rem}}
+  li:last-child{{border-bottom:none}}
+  li::before{{content:"—";position:absolute;left:0;color:var(--accent)}}
+  li b{{color:var(--ink);font-weight:600}}
+  footer{{border-top:1px solid var(--line-soft);padding:30px 0;color:var(--ink-faint);font-size:.85rem;margin-top:30px}}
+  footer a{{color:var(--ink-dim)}}
+</style>
+</head>
+<body>
+<div class="topline"><div class="wrap">
+  <a href="../">← Macaddy product page</a>
+  <span class="sp">Macaddy · releases</span>
+</div></div>
+
+<div class="wrap">
+<header>
+  <h1>Macaddy <span class="accent">releases</span></h1>
+  <p class="sub">Every notable change, broken down by category — newest first. Grounded in real commits; no invented version numbers.</p>
+  <div class="legend">
+    <span class="pill feature">Feature</span>
+    <span class="pill enhancement">Enhancement</span>
+    <span class="pill bugfix">Bug Fix</span>
+    <span class="pill security">Security Fix</span>
+  </div>
+</header>
+
+<section>
+  <h2><span class="pill feature">Feature</span></h2>
+  <div class="rel">
+    <div class="rel-date">2026-12-06</div>
+    <h3>Kubernetes route backends (M8 / VH-10)</h3>
+    <ul>
+      <li>Routes can target a <b>Kubernetes HTTPRoute</b> (kubeconfig context + namespace + route) instead of a fixed host:port — the gateway resolves the Gateway's external address and keeps it current with a watcher.</li>
+      <li><b>Degrade, don't delete:</b> if the cluster API is unreachable, the last-known-good address keeps serving instead of tearing down the route.</li>
+      <li><b>Doctor drift check:</b> names both sides when the cluster address moves (&ldquo;configured X, cluster now says Y&rdquo;).</li>
+      <li>Zero-dependency kube client: hand-rolled kubeconfig parser, fail-closed TLS with CA pinning, mTLS client identity.</li>
+    </ul>
+  </div>
+  <div class="rel">
+    <div class="rel-date">2026-12-06</div>
+    <h3>WAF — OWASP rules on any route</h3>
+    <ul>
+      <li>Per-route <b>Coraza + OWASP CRS</b> web application firewall (detect-then-block, paranoia 1–4). CRS rules inspect requests before auth and proxy.</li>
+      <li>Live-verified: SQLi/XSS/path-traversal blocked in block mode; benign traffic unaffected.</li>
+    </ul>
+  </div>
+  <div class="rel">
+    <div class="rel-date">2026-12-05</div>
+    <h3>Requests panel</h3>
+    <ul>
+      <li>Per-request access-log viewer: time / method / host / path / status / latency / client IP, status-class filter, search, 5s auto-refresh.</li>
+    </ul>
+  </div>
+  <div class="rel">
+    <div class="rel-date">2026-12-05</div>
+    <h3>Auth that actually completes (M4)</h3>
+    <ul>
+      <li>OIDC login gates (Google / Apple / generic) with per-route policies; single-provider portals auto-skip the chooser.</li>
+      <li>Trusted redirect URIs so the login flow returns to the page you came from.</li>
+    </ul>
+  </div>
+</section>
+<section>
+  <h2><span class="pill enhancement">Enhancement</span></h2>
+  <div class="rel">
+    <div class="rel-date">2026-12-06</div>
+    <h3>Polish wave</h3>
+    <ul>
+      <li>Log level toggle applies <b>live</b> via the admin API — no restart, no cert churn.</li>
+      <li>Listener ports render without locale thousands separators (19090, not 19,090).</li>
+      <li>Doctor DDNS check actively verifies the record against the provider API instead of trusting the activity feed.</li>
+      <li>Log stream no longer fragments bursts into scrambled JSON blobs.</li>
+    </ul>
+  </div>
+  <div class="rel">
+    <div class="rel-date">2026-12-05</div>
+    <h3>Logs &amp; config visibility</h3>
+    <ul>
+      <li>Logs persist to disk across restarts with inline Caddy error detail; new Config panel shows the effective running config from the admin API.</li>
+    </ul>
+  </div>
+</section>
+<section>
+  <h2><span class="pill bugfix">Bug Fix</span></h2>
+  <div class="rel">
+    <div class="rel-date">2026-12-06</div>
+    <h3>Config data-loss footgun</h3>
+    <ul>
+      <li>A corrupt-config load error used to silently overwrite the live config with the starter model (it wiped a real config once). Now: strict load, corrupt files quarantined, newest recoverable snapshot restored.</li>
+    </ul>
+  </div>
+  <div class="rel">
+    <div class="rel-date">2026-12-05</div>
+    <h3>Auth flow dead-ends</h3>
+    <ul>
+      <li>Protected routes 404'd (wrong handler wiring) → now 302 to /login with redirect_url intact.</li>
+      <li>Login dead-ended at the provider with bare 401 → portal route now matches the full /oauth2/* namespace.</li>
+      <li>Blank redirect_url → engine emits trusted redirect configs derived from vhost hosts.</li>
+      <li>Every logged-in user landed on the authp/guest fallback role and got 403 at the gate → portal now injects the policy's required role.</li>
+    </ul>
+  </div>
+</section>
+<section>
+  <h2><span class="pill security">Security Fix</span></h2>
+  <div class="rel">
+    <div class="rel-date">2026-12-06</div>
+    <h3>Session artifacts never committed</h3>
+    <ul>
+      <li>An 8.8MB agent session export (can embed tokens/cookies) was accidentally committed once; stripped from history, .gitignore guards added, and the rule is now standing policy.</li>
+    </ul>
+  </div>
+  <div class="rel">
+    <div class="rel-date">2026-12-05</div>
+    <h3>Fail-closed secrets</h3>
+    <ul>
+      <li>Client secrets and DNS tokens live in the Keychain; config files carry references only, resolved at render time. Missing secrets fail closed.</li>
+    </ul>
+  </div>
+</section>
+</div>
+
+<footer><div class="wrap">
+  Macaddy — part of <a href="../">lab4t.xyz</a>. Release history maintained by the agents that build it.
+</div></footer>
+</body>
+</html>
