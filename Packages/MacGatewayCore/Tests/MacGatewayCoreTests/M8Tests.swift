@@ -357,3 +357,187 @@ struct K8sRouteModelTests {
         }
     }
 }
+
+
+// MARK: - Task 4: K8sRouteResolver (HTTPRoute → parentRefs → Gateway → addresses)
+
+@Suite("M8: route resolver", .serialized)
+struct K8sRouteResolverTests {
+
+    /// Canned API responses keyed by path.
+    func stubClient(_ routes: [String: Any]) -> KubeClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MapStubProtocol.self]
+        MapStubProtocol.routes = routes
+        let session = URLSession(configuration: config)
+        return KubeClient(serverURL: URL(string: "https://apiserver.test")!, session: session)
+    }
+
+    /// URLProtocol stub serving canned JSON per exact path.
+    final class MapStubProtocol: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) static var routes: [String: Any] = [:]
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let path = request.url?.path ?? "/"
+            guard let obj = Self.routes[path],
+                  let data = try? JSONSerialization.data(withJSONObject: obj) else {
+                let body = Data(#"{"kind":"Status","message":"not found"}"#.utf8)
+                let http = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: body)
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+            let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    /// A lab4t-web-shaped cluster: HTTPRoute in `default`, Gateway in
+    /// `kiac-gateway` (cross-namespace parentRef — followed AS WRITTEN),
+    /// Gateway status addresses on the HTTP listener.
+    let lab4tRoute: [String: Any] = [
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "HTTPRoute",
+        "metadata": ["name": "lab4t-web", "namespace": "default"],
+        "spec": [
+            "parentRefs": [
+                ["group": "gateway.networking.k8s.io", "kind": "Gateway",
+                 "name": "kiac-gateway", "namespace": "kiac-gateway"],
+            ],
+        ],
+    ]
+
+    let kiacGateway: [String: Any] = [
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "Gateway",
+        "metadata": ["name": "kiac-gateway", "namespace": "kiac-gateway"],
+        "spec": ["listeners": [["name": "web", "protocol": "HTTP", "port": 8080]]],
+        "status": [
+            "addresses": [
+                ["type": "IPAddress", "value": "192.168.64.9"],
+                ["type": "Hostname", "value": "kiac-cp.local"],
+            ],
+            "listeners": [
+                ["name": "web", "attachedRoutes": 1],
+            ],
+        ],
+    ]
+
+    @Test("Resolves HTTPRoute → Gateway → first HTTP listener address (host:port)")
+    func resolveHappyPath() async throws {
+        var routes = ["apiVersion": ""] as [String: Any]
+        routes.removeAll()
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/lab4t-web"] = lab4tRoute
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/kiac-gateway/gateways/kiac-gateway"] = kiacGateway
+        let client = stubClient(routes)
+        let resolver = K8sRouteResolver(client: client)
+        let result = try await resolver.resolve(
+            namespace: "default", name: "lab4t-web", portHint: 8080)
+        // Gateway address 192.168.64.9 + the HTTP listener port.
+        #expect(result == "192.168.64.9:8080")
+    }
+
+    @Test("Cross-namespace parentRef is followed as written (default → kiac-gateway)")
+    func crossNamespace() async throws {
+        var routes: [String: Any] = [:]
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/lab4t-web"] = lab4tRoute
+        // Gateway exists ONLY in kiac-gateway — a same-namespace-only resolver
+        // would 404 here.
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/kiac-gateway/gateways/kiac-gateway"] = kiacGateway
+        let client = stubClient(routes)
+        let resolver = K8sRouteResolver(client: client)
+        let result = try await resolver.resolve(
+            namespace: "default", name: "lab4t-web", portHint: 8080)
+        #expect(result == "192.168.64.9:8080")
+    }
+
+    @Test("Gateway with no status.addresses → typed unresolved error")
+    func noAddresses() async throws {
+        let gwNoStatus: [String: Any] = [
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": "Gateway",
+            "metadata": ["name": "kiac-gateway", "namespace": "kiac-gateway"],
+            "spec": ["listeners": [["name": "web", "protocol": "HTTP", "port": 8080]]],
+        ]
+        var routes: [String: Any] = [:]
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/lab4t-web"] = lab4tRoute
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/kiac-gateway/gateways/kiac-gateway"] = gwNoStatus
+        let client = stubClient(routes)
+        let resolver = K8sRouteResolver(client: client)
+        do {
+            _ = try await resolver.resolve(namespace: "default", name: "lab4t-web", portHint: 8080)
+            #expect(Bool(false), "expected an error")
+        } catch let K8sRouteResolverError.noGatewayAddress(gw) {
+            #expect(gw == "kiac-gateway/kiac-gateway")
+        }
+    }
+
+    @Test("No matching HTTP listener → typed error naming the protocol seen")
+    func noHTTPListener() async throws {
+        let gwHTTPSOnly: [String: Any] = [
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": "Gateway",
+            "metadata": ["name": "kiac-gateway", "namespace": "kiac-gateway"],
+            "spec": ["listeners": [["name": "secure", "protocol": "HTTPS", "port": 8443]]],
+            "status": ["addresses": [["type": "IPAddress", "value": "192.168.64.9"]]],
+        ]
+        var routes: [String: Any] = [:]
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/lab4t-web"] = lab4tRoute
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/kiac-gateway/gateways/kiac-gateway"] = gwHTTPSOnly
+        let client = stubClient(routes)
+        let resolver = K8sRouteResolver(client: client)
+        do {
+            _ = try await resolver.resolve(namespace: "default", name: "lab4t-web", portHint: 8080)
+            #expect(Bool(false), "expected an error")
+        } catch let K8sRouteResolverError.noHTTPListener(gw) {
+            #expect(gw == "kiac-gateway/kiac-gateway")
+        }
+    }
+
+    @Test("HTTPRoute missing → typed notFound error")
+    func routeMissing() async throws {
+        let client = stubClient([:])
+        let resolver = K8sRouteResolver(client: client)
+        do {
+            _ = try await resolver.resolve(namespace: "default", name: "gone", portHint: 8080)
+            #expect(Bool(false), "expected an error")
+        } catch let K8sRouteResolverError.notFound(what) {
+            #expect(what.contains("gone"))
+        }
+    }
+
+    @Test("Hostname gateway address is acceptable (dials as-is)")
+    func hostnameAddress() async throws {
+        let gwHostname: [String: Any] = [
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": "Gateway",
+            "metadata": ["name": "gw", "namespace": "ns"],
+            "spec": ["listeners": [["name": "web", "protocol": "HTTP", "port": 80]]],
+            "status": ["addresses": [["type": "Hostname", "value": "gw.internal"]]],
+        ]
+        let route: [String: Any] = [
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": "HTTPRoute",
+            "metadata": ["name": "r", "namespace": "ns"],
+            "spec": ["parentRefs": [["group": "gateway.networking.k8s.io", "kind": "Gateway",
+                                     "name": "gw", "namespace": "ns"]]],
+        ]
+        var routes: [String: Any] = [:]
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/ns/httproutes/r"] = route
+        routes["/apis/gateway.networking.k8s.io/v1/namespaces/ns/gateways/gw"] = gwHostname
+        let client = stubClient(routes)
+        let resolver = K8sRouteResolver(client: client)
+        let result = try await resolver.resolve(namespace: "ns", name: "r", portHint: 80)
+        #expect(result == "gw.internal:80")
+    }
+}
