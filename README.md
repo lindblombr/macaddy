@@ -2,7 +2,8 @@
 
 Mac-native reverse proxy manager (SwiftUI). Manages a pinned custom **Caddy**
 runtime: lifecycle, config via UI, automatic Let's Encrypt, OIDC auth, DDNS,
-verified updates, and config rollback.
+WAF (Coraza/OWASP CRS), Kubernetes route backends (HTTPRoute resolution with
+a last-known-good watcher), verified updates, and config rollback.
 
 **Start here:** [`SPEC.md`](SPEC.md) (formal specification, v0.1.1) and
 [`ADR-0001-caddy-vs-traefik.md`](ADR-0001-caddy-vs-traefik.md).
