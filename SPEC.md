@@ -1,8 +1,8 @@
 # Macaddy — Formal Specification
 
-**Version:** 0.3.0-draft
-**Date:** 2026-12-05
-**Status:** Draft for review — all open questions resolved or deferred (see §12)
+**Version:** 0.4.0-draft
+**Date:** 2026-12-06
+**Status:** Draft for review — all open questions resolved or deferred (see §12). M0–M8 implemented; live-verified against the real lab (production LE cert, k8s route backends).
 **Target platform:** macOS 15+ (Apple Silicon & Intel), SwiftUI, Swift 6 strict concurrency
 **Deployment context:** personal project, single user, one gateway config + one proxy process per machine. Distribution channel deferred.
 
@@ -218,7 +218,8 @@ Implementation: via the `caddy-security` plugin compiled into the shipped binary
 
 ## 8. UI Requirements (SwiftUI)
 
-- **Navigation:** sidebar — Overview (status, health, enablement), Listeners & Routes, TLS, DDNS, Authentication, Activity, Metrics, Doctor, History, Logs. (Settings panel not yet split out; runtime/version/update info lives on Overview, and update controls surface there per §12.5.)
+- **Navigation:** sidebar — Overview (status, health, enablement), Listeners & Routes, TLS, DDNS, Authentication, Activity, Metrics, Doctor, Requests (per-request access-log viewer: time/status/method/host/path/latency/client IP, status-class filter + search), History, Logs. (Settings panel not yet split out; runtime/version/update info lives on Overview, and update controls surface there per §12.5.)
+- **Route backends:** the route editor offers Host (host:port) or Kubernetes HTTPRoute (kubeconfig context → namespace → HTTPRoute cascading dropdowns, live resolution display) per VH-10; adding a route no longer requires a backend up front — the feature sheet opens immediately so either kind can be chosen.
 - **Editor model:** form-driven, declarative models (SwiftData or Codable JSON store); no free-form config editing in the happy path; "Advanced" JSON view is read-mostly with validation-on-edit.
 - **State:** `@Observable` view models; async/await for admin-API and process control; strict concurrency (Swift 6).
 - **Feedback:** toast + Problems panel for CF-6/L-5/TLS failures; notifications (UNUserNotificationCenter) for rollback events, cert renewal failures, update availability, crash-restart loops.

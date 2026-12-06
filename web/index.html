@@ -316,7 +316,7 @@
 
   /* ---------- under the hood ---------- */
   .hood{background:var(--bg-1);border-top:1px solid var(--line-soft)}
-  .spec-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:8px}
+  .spec-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-top:8px}
   .spec{background:var(--card);border:1px solid var(--line-soft);border-radius:12px;padding:18px 20px}
   .spec .k{font-family:var(--font-mono);font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);margin-bottom:7px}
   .spec .v{font-family:var(--font-display);font-weight:600;font-size:1rem;color:var(--ink)}
@@ -487,6 +487,7 @@
       <div class="tile tile-half"><span class="tag">Auth gate</span><h3>Sign-in on any route</h3><p>Front any service with OAuth2/OIDC — Google, Apple, or a generic provider. Single-provider portals skip the chooser and go straight to sign-in.</p></div>
       <div class="tile tile-half"><span class="tag">WAF</span><h3>OWASP rules on any route</h3><p>A per-route web application firewall (Coraza + OWASP CRS) inspects requests before they reach your service. Start in detect mode to see what would fire, then flip to block.</p></div>
       <div class="tile tile-half"><span class="tag">Doctor</span><h3>Self-diagnosis and self-healing</h3><p>A built-in health battery checks the runtime, certificates, DDNS, and backends — detects stray processes and orphans, and offers one-click fixes.</p></div>
+      <div class="tile tile-half"><span class="tag">Kubernetes</span><h3>Backends that follow the cluster</h3><p>Point a route at a cluster HTTPRoute instead of a fixed address. Macaddy resolves the Gateway's external address and keeps it current — when the cluster restarts and its IP moves, the route follows automatically. If the API server is briefly unreachable, the last known good address keeps serving.</p></div>
     </div>
   </div>
 </section>
@@ -643,6 +644,13 @@
                 <div class="mrow"><span class="pill coral mono">/*</span><span class="grow">→ localhost:9999</span><span class="val">auth: gate</span></div>
               </div>
               <div class="mcard">
+                <div class="mtitle">Route backend · Kubernetes</div>
+                <div class="mrow"><span class="pill cream mono">cluster</span><span class="grow mono">kiac-dev</span><span class="val">context</span></div>
+                <div class="mrow"><span class="pill cream mono">namespace</span><span class="grow mono">default</span><span class="val">namespace</span></div>
+                <div class="mrow"><span class="pill cream mono">httproute</span><span class="grow mono">lab4t-web</span><span class="val">route</span></div>
+                <div class="mrow"><span class="mdot ok"></span><span class="grow">resolves to <span class="mono">192.168.64.3:80</span></span><span class="val">auto</span></div>
+              </div>
+              <div class="mcard">
                 <div class="mtitle">Listener :8080 · redirect</div>
                 <div class="mrow"><span class="grow mono" style="color:var(--ink-dim)">http → https://lab4t.xyz/{uri}</span><span class="val">301</span></div>
               </div>
@@ -652,7 +660,8 @@
         </div>
         <div class="shot-caption">
           <h3>Listeners &amp; Routes</h3>
-          <p>Host- and path-based routing with per-route auth, rewrites, and load balancing. Every change
+          <p>Host- and path-based routing with per-route auth, rewrites, and load balancing — or a
+          Kubernetes HTTPRoute as the backend, resolved and kept current automatically. Every change
           is validated against the real Caddy binary before it applies — an invalid edit is rejected with
           the proxy's own error, and the last good config is kept for rollback.</p>
         </div>
@@ -776,6 +785,7 @@
       <div class="spec"><div class="k">App</div><div class="v">SwiftUI · Swift 6<small>macOS 15+, strict concurrency, native</small></div></div>
       <div class="spec"><div class="k">Dependencies</div><div class="v">Zero third-party<small>no external Swift packages in the core</small></div></div>
       <div class="spec"><div class="k">Data path</div><div class="v">Direct only<small>DDNS + your port-forward; no tunnels or relays</small></div></div>
+      <div class="spec"><div class="k">Kubernetes</div><div class="v">Minimal client<small>hand-rolled kubeconfig + mTLS; zero dependencies, Gateway API resolved natively</small></div></div>
     </div>
   </div>
 </section>
