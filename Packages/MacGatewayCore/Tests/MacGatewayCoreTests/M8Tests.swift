@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Security
 @testable import MacGatewayCore
 
 // MARK: - M8: Kubernetes route backends (SPEC VH-10)
@@ -255,5 +256,37 @@ struct KubeClientTests {
     func identityFromGarbage() {
         #expect(KubeClient.identity(certificatePEM: Data("not a cert".utf8),
                                      keyPEM: Data("not a key".utf8)) == nil)
+        #expect(KubeClient.identity(certificatePEM: Data(), keyPEM: Data()) == nil)
+    }
+
+    @Test("PEM cert+key pair forms a real SecIdentity (runtime-verified path)")
+    func identityFromRealPair() throws {
+        // Generate a throwaway self-signed pair with openssl. Skipped when
+        // openssl is unavailable (the unit path is still covered by the
+        // garbage test; the live-cluster E2E covers the real TLS path).
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+        let dir = NSTemporaryDirectory() + "m8-identity-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        proc.arguments = ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                          "-keyout", dir + "/key.pem", "-out", dir + "/cert.pem",
+                          "-days", "1", "-subj", "/CN=m8-test"]
+        proc.standardOutput = Pipe(); proc.standardError = Pipe()
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else {
+            // openssl missing — skip without failing
+            return
+        }
+        let cert = try Data(contentsOf: URL(fileURLWithPath: dir + "/cert.pem"))
+        let key = try Data(contentsOf: URL(fileURLWithPath: dir + "/key.pem"))
+        let identity = KubeClient.identity(certificatePEM: cert, keyPEM: key)
+        #expect(identity != nil, "real PEM pair must form a SecIdentity")
+        if let identity {
+            var outKey: SecKey?
+            let status = SecIdentityCopyPrivateKey(identity, &outKey)
+            #expect(status == errSecSuccess && outKey != nil)
+        }
     }
 }

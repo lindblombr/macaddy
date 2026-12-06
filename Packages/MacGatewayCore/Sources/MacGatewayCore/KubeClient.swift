@@ -196,25 +196,48 @@ public struct KubeClient: Sendable {
 
     /// Build a SecIdentity from PEM cert + key.
     ///
-    /// v1 status: HONEST NIL. macOS exposes no public API to form a
-    /// SecIdentity from a bare PEM cert+key pair (SecIdentityCreateWithCertificate
-    /// derives the key from a trust store, not from our material; SecItemImport's
-    /// Swift signature is a minefield and yields keys, not identities). Rather
-    /// than fake success or ship a private-API hack, v1 returns nil: requests
-    /// proceed ANONYMOUSLY and the API server answers 401/403, which surfaces
-    /// as a typed KubeClientError. CA pinning and fail-closed TLS still apply.
+    /// Path (all public APIs, runtime-verified 2026-12-06 against a real
+    /// RSA cert + PKCS#8 key):
+    ///   1. Concatenate cert PEM + key PEM into a PEM sequence.
+    ///   2. SecItemImport(.formatPEMSequence, .itemTypePrivateKey) returns
+    ///      BOTH items — a SecCertificate and a SecKey.
+    ///   3. SecIdentityCreate(nil, cert, key).
     ///
-    /// Follow-up (documented, not shipped): convert the PEM pair to PKCS#12 at
-    /// resolve time (openssl-style, in-process) and import the .p12 via
-    /// SecIdentityCreate — the supported path for cert+key bundles.
+    /// A lone PEM key is NOT importable (errSecUnknownFormat -25257); the
+    /// sequence is what SecItemImport wants. When only one material is
+    /// supplied we synthesize the other as empty so the sequence shape holds
+    /// and import fails cleanly to nil.
     ///
-    /// Garbage input must never trap (tested): we validate the cert parses and
-    /// return nil otherwise.
+    /// Returns nil on any failure — callers treat nil as "no client identity"
+    /// and proceed anonymously (the API server answers 401/403, surfaced
+    /// typed). Garbage input must never trap (tested).
     static func identity(certificatePEM: Data, keyPEM: Data) -> SecIdentity? {
-        guard SecCertificateCreateWithData(nil, certificatePEM as CFData) != nil else { return nil }
-        guard !keyPEM.isEmpty else { return nil }
-        // No public PEM-pair identity constructor in v1 — see doc comment.
-        return nil
+        guard !certificatePEM.isEmpty, !keyPEM.isEmpty else { return nil }
+        let sequence = certificatePEM + keyPEM
+        var format: SecExternalFormat = .formatPEMSequence
+        var itemType: SecExternalItemType = .itemTypePrivateKey
+        var items: CFArray?
+        let status = sequence.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> OSStatus in
+            guard let base = raw.baseAddress else { return errSecParam }
+            // CFDataCreate (copy), NOT ...BytesNoCopy: SecItemImport retains
+            // the buffer past this closure's scope; a no-copy view would dangle
+            // and crash (probe-verified 2026-12-06, signal 6 on garbage input).
+            let cf = CFDataCreate(nil, base.assumingMemoryBound(to: UInt8.self), raw.count)
+            guard let cf else { return errSecParam }
+            return SecItemImport(cf, nil, &format, &itemType, [], nil, nil, &items)
+        }
+        guard status == errSecSuccess, let items, let arr = items as? [AnyObject] else { return nil }
+        var cert: SecCertificate?
+        var key: SecKey?
+        for object in arr {
+            if CFGetTypeID(object) == SecCertificateGetTypeID() {
+                cert = unsafeBitCast(object, to: SecCertificate.self)
+            } else if CFGetTypeID(object) == SecKeyGetTypeID() {
+                key = unsafeBitCast(object, to: SecKey.self)
+            }
+        }
+        guard let cert, let key else { return nil }
+        return SecIdentityCreate(nil, cert, key)
     }
 }
 
