@@ -662,3 +662,88 @@ struct K8sRouteWatcherTests {
         #expect(watcher.lastKnownGood(b) == "10.0.0.2:80")
     }
 }
+
+
+// MARK: - Task 7: Doctor k8s drift check (the check that would have caught
+// the 2026-12-06 API-server incident: "configured .3, cluster now says .9")
+
+@Suite("M8: doctor k8s drift", .serialized)
+struct DoctorK8sTests {
+
+    @Test("No k8s routes → no checks emitted")
+    func noRoutes() {
+        let doctor = Doctor()
+        let checks = doctor.k8sRouteChecks(routes: [])
+        #expect(checks.isEmpty)
+    }
+
+    @Test("In sync → ok, names the address")
+    func inSync() {
+        let doctor = Doctor()
+        let checks = doctor.k8sRouteChecks(routes: [
+            Doctor.K8sDriftInput(namespace: "default", name: "lab4t-web",
+                                 configuredDial: "192.168.64.9:8080",
+                                 liveResolution: .resolved("192.168.64.9:8080")),
+        ])
+        #expect(checks.count == 1)
+        #expect(checks[0].status == .ok)
+        #expect(checks[0].detail.contains("192.168.64.9:8080"))
+    }
+
+    @Test("Drift → fail, names BOTH addresses explicitly")
+    func drift() {
+        let doctor = Doctor()
+        let checks = doctor.k8sRouteChecks(routes: [
+            Doctor.K8sDriftInput(namespace: "default", name: "lab4t-web",
+                                 configuredDial: "192.168.64.3:8080",
+                                 liveResolution: .resolved("192.168.64.9:8080")),
+        ])
+        #expect(checks.count == 1)
+        #expect(checks[0].status == .fail)
+        // The exact phrasing the plan promised: configured vs cluster.
+        #expect(checks[0].detail.contains("192.168.64.3:8080"))
+        #expect(checks[0].detail.contains("192.168.64.9:8080"))
+    }
+
+    @Test("Cluster unreachable → warning (can't verify; last-known-good still serving)")
+    func unreachable() {
+        let doctor = Doctor()
+        let checks = doctor.k8sRouteChecks(routes: [
+            Doctor.K8sDriftInput(namespace: "default", name: "lab4t-web",
+                                 configuredDial: "192.168.64.9:8080",
+                                 liveResolution: .failed("connection refused")),
+        ])
+        #expect(checks[0].status == .warning)
+        #expect(checks[0].detail.contains("192.168.64.9:8080"))
+    }
+
+    @Test("Never resolved (no configured dial) → fail")
+    func neverResolved() {
+        let doctor = Doctor()
+        let checks = doctor.k8sRouteChecks(routes: [
+            Doctor.K8sDriftInput(namespace: "default", name: "lab4t-web",
+                                 configuredDial: nil,
+                                 liveResolution: .resolved("192.168.64.9:8080")),
+        ])
+        #expect(checks[0].status == .fail)
+        #expect(checks[0].detail.contains("never resolved"))
+    }
+
+    @Test("Checks integrate into run() when provided")
+    func integratedIntoRun() {
+        let doctor = Doctor()
+        let report = doctor.run(
+            installedVersion: "2.11.9", expectedVersion: "2.11.9",
+            isInstalled: true, isRunning: true, adminReachable: true,
+            ports: [8443], certExpiryDates: [:],
+            ddnsEnabled: false, lastDDNSUpdate: nil, pollIntervalSeconds: 300,
+            upstreams: [], reachable: [:],
+            k8sRoutes: [
+                Doctor.K8sDriftInput(namespace: "default", name: "lab4t-web",
+                                     configuredDial: "192.168.64.3:8080",
+                                     liveResolution: .resolved("192.168.64.9:8080")),
+            ])
+        #expect(report.checks.contains { $0.id == "k8s-default/lab4t-web" })
+        #expect(report.worstStatus == .fail)
+    }
+}

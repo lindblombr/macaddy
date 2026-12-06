@@ -937,6 +937,40 @@ final class GatewayAppModel {
             reachable[dial] = await Self.tcpReachable(dial)
         }
 
+        // M8: k8s route drift — resolve each declared back-end live and
+        // compare against the rendered dial. This is the check that would
+        // have caught the 2026-12-06 incident: cluster restarted, Gateway
+        // address moved, Caddy still dialling the old one.
+        var k8sRoutes: [Doctor.K8sDriftInput] = []
+        let backends = k8sBackends()
+        if !backends.isEmpty {
+            let liveResolver = K8sLiveResolver()
+            for entry in backends {
+                let configured: String? = {
+                    for listener in config.listeners {
+                        for vhost in listener.vhosts {
+                            for route in vhost.routes {
+                                guard route.k8sBackend == entry.backend,
+                                      let first = route.upstreams.first else { continue }
+                                return first.dial
+                            }
+                        }
+                    }
+                    return nil
+                }()
+                let resolution: Doctor.K8sLiveResolution
+                do {
+                    let address = try await liveResolver.resolve(entry.backend, portHint: entry.portHint)
+                    resolution = .resolved(address)
+                } catch {
+                    resolution = .failed(error.localizedDescription)
+                }
+                k8sRoutes.append(Doctor.K8sDriftInput(
+                    namespace: entry.backend.namespace, name: entry.backend.name,
+                    configuredDial: configured, liveResolution: resolution))
+            }
+        }
+
         // Multi-Caddy detection: who is bound to our listener ports?
         let doctor = Doctor()
         let ports = config.listeners.map(\.port)
@@ -953,7 +987,8 @@ final class GatewayAppModel {
             pollIntervalSeconds: config.ddns?.pollIntervalSeconds ?? 60,
             ddnsVerification: ddnsVerification,
             upstreams: upstreams, reachable: reachable,
-            portOwners: portOwners, ourChildPID: ourChildPID)
+            portOwners: portOwners, ourChildPID: ourChildPID,
+            k8sRoutes: k8sRoutes)
     }
 
     /// Actively verify the DDNS record: resolve the current public IP and read

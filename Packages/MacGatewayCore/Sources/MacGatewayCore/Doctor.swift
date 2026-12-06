@@ -241,6 +241,7 @@ public struct Doctor: Sendable {
                     ddnsVerification: DDNSVerification? = nil,
                     upstreams: [String], reachable: [String: Bool],
                     portOwners: [PortOwner] = [], ourChildPID: Int32 = 0,
+                    k8sRoutes: [K8sDriftInput] = [],
                     now: Date = Date()) -> Report {
         let checks = [
             runtimeCheck(isInstalled: isInstalled, isRunning: isRunning,
@@ -253,8 +254,78 @@ public struct Doctor: Sendable {
                       pollIntervalSeconds: pollIntervalSeconds,
                       verification: ddnsVerification, now: now),
             backendCheck(upstreams: upstreams, reachable: reachable),
-        ]
+        ] + k8sRouteChecks(routes: k8sRoutes)
         return Report(checks: checks, generatedAt: now)
+    }
+
+    // MARK: - Kubernetes route drift (M8, SPEC VH-10)
+
+    /// Live resolution result for one declared k8s back-end, injected by the
+    /// caller (the app model resolves through K8sLiveResolver; the check
+    /// itself stays pure).
+    public enum K8sLiveResolution: Sendable, Equatable {
+        /// The cluster currently resolves the HTTPRoute to this address.
+        case resolved(String)
+        /// Resolution failed (cluster unreachable, route missing, RBAC).
+        case failed(String)
+    }
+
+    /// One declared k8s back-end's state for the drift check.
+    public struct K8sDriftInput: Sendable, Equatable, Identifiable {
+        public let namespace: String
+        public let name: String
+        /// The dial address currently rendered into Caddy (route.upstreams),
+        /// or nil when the route has never resolved.
+        public let configuredDial: String?
+        /// What the cluster says right now.
+        public let liveResolution: K8sLiveResolution
+
+        public var id: String { "\(namespace)/\(name)" }
+
+        public init(namespace: String, name: String,
+                    configuredDial: String?, liveResolution: K8sLiveResolution) {
+            self.namespace = namespace
+            self.name = name
+            self.configuredDial = configuredDial
+            self.liveResolution = liveResolution
+        }
+    }
+
+    /// Per-k8s-route drift checks. The check that would have caught the
+    /// 2026-12-06 incident automatically: when the cluster's Gateway address
+    /// moves (kiac restarts change the control-plane IP), the rendered config
+    /// dials the OLD address and every request through the route 502s. This
+    /// names both sides explicitly: "configured X, cluster now says Y".
+    ///
+    /// Statuses:
+    /// - ok: configured dial matches the live resolution.
+    /// - fail: drift (both addresses named), or never resolved at all.
+    /// - warning: cluster unreachable — cannot verify; last-known-good may
+    ///   still be serving, so this is not an alarm, just "couldn't check".
+    public func k8sRouteChecks(routes: [K8sDriftInput]) -> [Check] {
+        routes.map { route in
+            let title = "k8s route \(route.id)"
+            switch route.liveResolution {
+            case .resolved(let live):
+                guard let configured = route.configuredDial, !configured.isEmpty else {
+                    return Check(id: "k8s-\(route.id)", title: title, status: .fail,
+                                 detail: "Route \(route.id) is declared but has never resolved to an upstream (cluster now says \(live)).",
+                                 hint: "The watcher should resolve it on its next poll; check the Activity panel for errors.")
+                }
+                if configured == live {
+                    return Check(id: "k8s-\(route.id)", title: title, status: .ok,
+                                 detail: "In sync: \(route.id) → \(live).")
+                }
+                return Check(id: "k8s-\(route.id)", title: title, status: .fail,
+                             detail: "Drift: configured \(configured), cluster now says \(live). Requests are dialling the stale address.",
+                             hint: "The watcher re-renders on its next poll; if this persists, the cluster may have restarted — verify the kubeconfig context and HTTPRoute.")
+            case .failed(let why):
+                let serving = route.configuredDial ?? "nothing"
+                return Check(id: "k8s-\(route.id)", title: title, status: .warning,
+                             detail: "Cluster unreachable (\(why)) — cannot verify; currently serving \(serving).",
+                             hint: "This is the 2026-12-06 failure mode: the route keeps serving last-known-good, but if the cluster restarted the address may have moved. Retry when the API server is reachable.")
+            }
+        }
     }
 
     // MARK: - Caddy process detection (M7)
