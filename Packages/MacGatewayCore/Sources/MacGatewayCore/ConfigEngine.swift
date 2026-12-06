@@ -151,10 +151,21 @@ public struct ConfigEngine: Sendable {
             // "/oauth2/" is a first-class namespace). Matching only /login*
             // left /oauth2/Google unmatched → bare 401, dead-ending the login
             // flow (user-reported 2026-12-06).
+            //
+            // It MUST ALSO match the portal's root-level namespaces, because
+            // the login page references assets at the ROOT (/assets/...,
+            // /favicon), not under /login. go-authcrunch serves these from
+            // extract_base_path.go: /assets/, /favicon, /logout (plus /api/,
+            // /register, etc. when those features are enabled). Without them
+            // a vhost with a catch-all gated route (e.g. memory.lab4t.xyz /*)
+            // intercepts /assets/* and 302s it to /login, so the portal renders
+            // unstyled/broken (user-reported 2026-12-06). On path-specific
+            // vhosts (lab4t.xyz) this was masked because /assets/* fell through
+            // to no match and was served unauthenticated.
             if let auth = config.auth, auth.isEnabled {
                 let loginPath = auth.policy.authURLPath.isEmpty ? "/login" : auth.policy.authURLPath
                 let portalRoute: [String: Any] = [
-                    "match": [["path": ["\(loginPath)*", "/oauth2/*"]]],
+                    "match": [["path": ["\(loginPath)*", "/oauth2/*", "/assets/*", "/favicon*", "/logout"]]],
                     "handle": [[
                         "handler": "subroute",
                         "routes": [[

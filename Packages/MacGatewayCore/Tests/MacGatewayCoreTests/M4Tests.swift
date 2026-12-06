@@ -186,6 +186,14 @@ struct M4RenderTests {
         // dead-ended login flow reported 2026-12-06).
         let paths = match[0]["path"] as! [String]
         #expect(paths.contains("/oauth2/*"), "portal route must match /oauth2/*")
+        // The login page references assets at the ROOT (/assets/..., /favicon),
+        // not under /login. go-authcrunch serves those namespaces from the
+        // authenticator; without them a catch-all gated vhost (memory.lab4t.xyz)
+        // intercepts /assets/* and 302s it to /login, breaking portal styling
+        // (user-reported 2026-12-06).
+        #expect(paths.contains("/assets/*"), "portal route must match /assets/*")
+        #expect(paths.contains("/favicon*"), "portal route must match /favicon*")
+        #expect(paths.contains("/logout"), "portal route must match /logout")
         // Its handle is a subroute wrapping the authenticator (portal UI).
         let outer = rs[0]["handle"] as! [[String: Any]]
         #expect(outer.first?["handler"] as? String == "subroute")
