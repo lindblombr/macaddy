@@ -177,10 +177,37 @@ final class GatewayAppModel {
                     "config/history/.")
             }
         }
+        // Settings (auto-start, update policy, log level). Assigned before any
+        // method call so two-phase init is satisfied.
+        self.logLevel = (try? store.loadSettingsOrDefault())?.logLevel ?? "INFO"
         migrateLegacySecretsIfNeeded()
         // Load persisted activity history so the Activity panel shows past
         // events (cert issues, DDNS updates) after a relaunch, not just new ones.
         Task { await activity.load() }
+    }
+
+    // MARK: - Settings (log level / debug toggle)
+
+    /// Runtime log level: "INFO" (default) or "DEBUG". DEBUG surfaces the
+    /// security plugin's ACL/session decision logs — the only way to see WHY
+    /// a gated request was denied. Persisted in settings.json; applied on the
+    /// next config apply/restart.
+    private(set) var logLevel: String
+
+    /// Toggle debug logging and persist. Returns true if a change was made.
+    @discardableResult
+    func setLogLevel(_ level: String) -> Bool {
+        let normalized = level.uppercased() == "DEBUG" ? "DEBUG" : "INFO"
+        guard normalized != logLevel else { return false }
+        logLevel = normalized
+        var settings = (try? store.loadSettingsOrDefault()) ?? .default
+        settings.logLevel = normalized
+        try? store.saveSettings(settings)
+        Task { @MainActor in
+            AppDelegate.sharedModel?.reportProblem(
+                "Log level set to \(normalized). Apply or restart the gateway for it to take effect.")
+        }
+        return true
     }
 
     // MARK: - A-7: secrets migration (inline JSON → keychain)
@@ -274,7 +301,7 @@ final class GatewayAppModel {
         }
         runtime = rt
         let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir,
-                                      accessLogURL: paths.accessLog)
+                                      accessLogURL: paths.accessLog, logLevel: logLevel)
         try await rt.start(configJSON: json)
         // Seed the rollback baseline: what we just started is what the next
         // bad edit should revert to (CF-4).
@@ -335,7 +362,7 @@ final class GatewayAppModel {
         if let rt = runtime, await rt.isRunning {
             do {
                 let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir,
-                                      accessLogURL: paths.accessLog)
+                                      accessLogURL: paths.accessLog, logLevel: logLevel)
                 try await rt.reload(configJSON: json)
             } catch {
                 problems.append("Rollback reload failed: \(error.localizedDescription)")
@@ -364,7 +391,7 @@ final class GatewayAppModel {
         guard let rt = runtime else { return }
         do {
             let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir,
-                                      accessLogURL: paths.accessLog)
+                                      accessLogURL: paths.accessLog, logLevel: logLevel)
             try await rt.restart(configJSON: json)
             do { try store.snapshotConfig(json, summary: "restarted") } catch {
                 problems.append("History snapshot failed: \(error.localizedDescription)")
@@ -426,7 +453,7 @@ final class GatewayAppModel {
         }
         do {
             let json = try engine.render(config, adminPort: adminPort, storageRoot: paths.certsDir,
-                                      accessLogURL: paths.accessLog)
+                                      accessLogURL: paths.accessLog, logLevel: logLevel)
             let outcome = try await engine.validate(json)
             guard outcome.valid else {
                 problems.append(contentsOf: outcome.errors)

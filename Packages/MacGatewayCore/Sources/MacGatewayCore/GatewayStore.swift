@@ -66,10 +66,37 @@ public struct GatewayStore: Sendable {
         public var autoStart: Bool
         /// UP-6: apply runtime updates automatically when available.
         public var autoUpdateRuntime: Bool
+        /// Debug logging: "INFO" (default) or "DEBUG". DEBUG surfaces the
+        /// security plugin's ACL/session decision logs — the only way to see
+        /// WHY a gated request was denied. Custom Codable so settings.json
+        /// written before this field existed still decodes (defaults to INFO).
+        public var logLevel: String
 
-        public init(autoStart: Bool = true, autoUpdateRuntime: Bool = false) {
+        public init(autoStart: Bool = true, autoUpdateRuntime: Bool = false,
+                    logLevel: String = "INFO") {
             self.autoStart = autoStart
             self.autoUpdateRuntime = autoUpdateRuntime
+            self.logLevel = logLevel
+        }
+
+        public var isDebug: Bool { logLevel.uppercased() == "DEBUG" }
+
+        private enum CodingKeys: String, CodingKey {
+            case autoStart, autoUpdateRuntime, logLevel
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            autoStart = try c.decodeIfPresent(Bool.self, forKey: .autoStart) ?? true
+            autoUpdateRuntime = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateRuntime) ?? false
+            logLevel = try c.decodeIfPresent(String.self, forKey: .logLevel) ?? "INFO"
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(autoStart, forKey: .autoStart)
+            try c.encode(autoUpdateRuntime, forKey: .autoUpdateRuntime)
+            try c.encode(logLevel, forKey: .logLevel)
         }
 
         public static let `default` = Settings()

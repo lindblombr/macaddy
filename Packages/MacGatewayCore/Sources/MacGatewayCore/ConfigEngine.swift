@@ -36,7 +36,7 @@ public struct ConfigEngine: Sendable {
     /// request.{host,uri,method} — the raw material for per-vhost/route
     /// metrics. Nil = no access logging (tests).
     public func render(_ config: GatewayConfig, adminPort: Int, storageRoot: URL? = nil,
-                       accessLogURL: URL? = nil) throws -> Data {
+                       accessLogURL: URL? = nil, logLevel: String = "INFO") throws -> Data {
         var servers: [String: Any] = [:]
         var automationPolicies: [[String: Any]] = []
         var loadedCertificates: [[String: Any]] = []
@@ -250,7 +250,7 @@ public struct ConfigEngine: Sendable {
 
         var json: [String: Any] = [
             "admin": ["listen": "127.0.0.1:\(adminPort)"],
-            "logging": ["logs": ["default": ["level": "INFO"]]],
+            "logging": ["logs": ["default": ["level": logLevel]]],
             "apps": apps,
         ]
         // M7: per-server JSON access logs (probe-verified shape 2026-12-05).
@@ -261,7 +261,7 @@ public struct ConfigEngine: Sendable {
         if let accessLogURL {
             var logging = json["logging"] as? [String: Any] ?? [:]
             var logs = logging["logs"] as? [String: Any] ?? [:]
-            logs["default"] = ["level": "INFO", "exclude": ["http.log.access.access"]]
+            logs["default"] = ["level": logLevel, "exclude": ["http.log.access.access"]]
             logs["access"] = [
                 "writer": ["output": "file", "filename": accessLogURL.path],
                 "encoder": ["format": "json"],
@@ -441,6 +441,25 @@ public struct ConfigEngine: Sendable {
         if !trustedLoginRedirects.isEmpty {
             portalJSONEntry["trusted_login_redirect_uri_configs"] = trustedLoginRedirects
         }
+        // M4 fix (2026-12-06): assign the default user role via a portal user
+        // transformer. caddy-security's built-in role tiers give every
+        // authenticated user `authp/guest` (the fallback) unless a transform
+        // adds `authp/user`/`authp/admin`. The authorization gate's ACL
+        // (below) matches the policy's required role, so without this the gate
+        // saw "acl rule miss ... roles:[authp/guest]" and returned 403 on
+        // every gated route even though login succeeded (user debug capture,
+        // 2026-12-06). The injected role tracks the policy's required role so
+        // the two can never drift; `match any` + `action add role` is the
+        // canonical shape (probe-verified against the plugin's adapt fixtures).
+        let grantRole = (auth.policy.requiredRole?.isEmpty == false)
+            ? auth.policy.requiredRole!
+            : "authp/user"
+        portalJSONEntry["user_transformer_configs"] = [
+            [
+                "matchers": ["match any"],
+                "actions": ["action add role \(grantRole)"],
+            ],
+        ]
         let portalJSON: [[String: Any]] = [portalJSONEntry]
 
         // authorization_policies[]

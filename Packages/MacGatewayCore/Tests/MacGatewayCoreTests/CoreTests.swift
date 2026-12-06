@@ -213,4 +213,29 @@ struct GatewayStoreTests {
         try store.saveSettings(s)
         #expect(try store.loadSettings() == s)
     }
+
+    @Test("settings logLevel persists and defaults to INFO")
+    func settingsLogLevel() throws {
+        let paths = tempPaths()
+        let store = GatewayStore(paths: paths)
+        #expect(try store.loadSettingsOrDefault().logLevel == "INFO")
+        var s = GatewayStore.Settings.default
+        s.logLevel = "DEBUG"
+        try store.saveSettings(s)
+        let loaded = try store.loadSettings()
+        #expect(loaded.logLevel == "DEBUG")
+        #expect(loaded.isDebug)
+    }
+
+    @Test("settings decode back-compat: missing logLevel key defaults to INFO")
+    func settingsBackCompat() throws {
+        // A settings.json written before the logLevel field existed must still
+        // decode (defaults to INFO), not throw.
+        let legacy = #"{"autoStart":true,"autoUpdateRuntime":false}"#
+        let decoded = try JSONDecoder().decode(
+            GatewayStore.Settings.self, from: Data(legacy.utf8))
+        #expect(decoded.logLevel == "INFO")
+        #expect(!decoded.isDebug)
+        #expect(decoded.autoStart)
+    }
 }

@@ -286,3 +286,27 @@ struct RollbackTests {
         #expect(await rc.lastKnownGood == good)
     }
 }
+
+@Suite("M7 render: log level is plumbed through")
+struct LogLevelRenderTests {
+    let engine = ConfigEngine(binaryURL: URL(fileURLWithPath: "/usr/bin/true"))
+
+    func renderLevel(_ level: String) throws -> String {
+        let data = try engine.render(.starterModel, adminPort: 19090, logLevel: level)
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let logging = obj["logging"] as! [String: Any]
+        let logs = logging["logs"] as! [String: Any]
+        let def = logs["default"] as! [String: Any]
+        return def["level"] as! String
+    }
+
+    @Test("default log level is INFO")
+    func defaultInfo() throws {
+        #expect(try renderLevel("INFO") == "INFO")
+    }
+
+    @Test("DEBUG log level renders into the default logger")
+    func debugLevel() throws {
+        #expect(try renderLevel("DEBUG") == "DEBUG")
+    }
+}

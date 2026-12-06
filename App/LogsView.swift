@@ -48,6 +48,8 @@ struct LogsView: View {
                     .font(.callout)
             }
 
+            debugToggle
+
             controlBar
 
             ScrollViewReader { proxy in
@@ -70,6 +72,30 @@ struct LogsView: View {
         }
         .padding(20)
         .onAppear { model.reloadLogHistory() }
+    }
+
+    /// Debug-logging toggle: DEBUG surfaces the security plugin's ACL/session
+    /// decision logs (the only way to see WHY a gated request was denied).
+    /// Takes effect on the next apply/restart.
+    private var debugToggle: some View {
+        HStack(spacing: 8) {
+            Toggle("Debug logging", isOn: Binding(
+                get: { model.logLevel == "DEBUG" },
+                set: { newValue in
+                    model.setLogLevel(newValue ? "DEBUG" : "INFO")
+                }))
+                .toggleStyle(.checkbox)
+            if model.logLevel == "DEBUG" {
+                Text("— ACL/session decision logs are now captured. Apply or restart the gateway to activate.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else {
+                Text("— enable to capture security plugin decisions (why a request was denied)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
     }
 
     private var controlBar: some View {

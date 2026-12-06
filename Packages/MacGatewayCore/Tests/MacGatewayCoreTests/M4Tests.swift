@@ -117,6 +117,34 @@ struct M4RenderTests {
         #expect(entry["path"] as? String == "/")
     }
 
+    @Test("portal assigns the policy's required role to every authenticated user")
+    func portalUserRoleTransformer() throws {
+        // Root cause of the 2026-12-06 403: caddy-security's role tiers give
+        // every login only `authp/guest` unless a portal user transformer
+        // adds the role the gate's ACL matches. Debug capture showed
+        // "acl rule miss ... roles:[authp/guest]". The engine must inject the
+        // role via user_transformer_configs, tracking the policy's required
+        // role so gate and portal can never drift.
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let sec = try securityConfig(data)
+        let portals = sec["authentication_portals"] as! [[String: Any]]
+        let transforms = portals[0]["user_transformer_configs"] as? [[String: Any]]
+        let entry = try #require(transforms?.first)
+        #expect(entry["matchers"] as? [String] == ["match any"])
+        let actions = try #require(entry["actions"] as? [String])
+        #expect(actions == ["action add role authp/user"])  // default requiredRole
+
+        // And it tracks a custom requiredRole.
+        var cfg = baseConfig()
+        cfg.auth?.policy.requiredRole = "authp/admin"
+        let data2 = try engine.render(cfg, adminPort: 19090)
+        let sec2 = try securityConfig(data2)
+        let portals2 = sec2["authentication_portals"] as! [[String: Any]]
+        let transforms2 = portals2[0]["user_transformer_configs"] as? [[String: Any]]
+        let actions2 = try #require(transforms2?.first?["actions"] as? [String])
+        #expect(actions2 == ["action add role authp/admin"])
+    }
+
     @Test("policy carries an explicit crypto keystore config")
     func policyCryptoKeystore() throws {
         // M4 fix (2026-12-06): the policy must render raw_crypto_key_store_config
