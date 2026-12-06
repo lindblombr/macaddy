@@ -673,6 +673,8 @@ final class GatewayAppModel {
     /// Render → validate → atomic apply (CF-1/CF-2). Called on every UI edit.
     func applyConfig() async {
         problems.removeAll()
+        // M8: (re)start or stop the k8s watcher to match the current model.
+        refreshK8sWatcher()
         guard let rt = runtime, await rt.isRunning else {
             // Not running: persist + snapshot only; start will pick it up.
             persistModel()

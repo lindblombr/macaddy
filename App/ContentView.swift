@@ -48,6 +48,9 @@ struct ContentView: View {
             Task { await model.autoStartIfNeeded() }
             // M6: resume the DDNS poll loop if configured.
             model.refreshDDNS()
+            // M8: resume the k8s route watcher if any route declares a
+            // k8s back-end (no-op otherwise).
+            model.refreshK8sWatcher()
         }
     }
 
