@@ -137,6 +137,12 @@ struct M4RenderTests {
         let match = rs[0]["match"] as! [[String: Any]]
         let path = (match[0]["path"] as! [String]).first ?? ""
         #expect(path.hasPrefix("/login"))
+        // CRITICAL: the route must ALSO match /oauth2/* — the authenticator
+        // serves provider login initiation + callbacks from that namespace;
+        // without it /oauth2/<provider> matches no route → bare 401 (the
+        // dead-ended login flow reported 2026-12-06).
+        let paths = match[0]["path"] as! [String]
+        #expect(paths.contains("/oauth2/*"), "portal route must match /oauth2/*")
         // Its handle is a subroute wrapping the authenticator (portal UI).
         let outer = rs[0]["handle"] as! [[String: Any]]
         #expect(outer.first?["handler"] as? String == "subroute")

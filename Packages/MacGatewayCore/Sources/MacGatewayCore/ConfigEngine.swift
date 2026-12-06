@@ -143,10 +143,18 @@ public struct ConfigEngine: Sendable {
             // probe-verified 2026-12-06). Emitted ONCE per listener, ahead of
             // the gated routes, so it wins the match. Without it the portal
             // has no page to serve and logins 404.
+            //
+            // The route MUST also match /oauth2/* : the authenticator serves
+            // the whole portal namespace from there — provider login
+            // initiation (/oauth2/<provider>), the authorization-code
+            // callback, logout, assets (go-authcrunch extract_base_path.go:
+            // "/oauth2/" is a first-class namespace). Matching only /login*
+            // left /oauth2/Google unmatched → bare 401, dead-ending the login
+            // flow (user-reported 2026-12-06).
             if let auth = config.auth, auth.isEnabled {
                 let loginPath = auth.policy.authURLPath.isEmpty ? "/login" : auth.policy.authURLPath
                 let portalRoute: [String: Any] = [
-                    "match": [["path": ["\(loginPath)*"]]],
+                    "match": [["path": ["\(loginPath)*", "/oauth2/*"]]],
                     "handle": [[
                         "handler": "subroute",
                         "routes": [[
