@@ -839,50 +839,115 @@ final class GatewayAppModel {
     private(set) var globalStatusCounts: [String: Int] = [:]
     private(set) var accessMetricsLoading = false
 
-    /// Tail the access log (last `maxLines` lines) and aggregate by
-    /// vhost/route against the CURRENT model. Cheap: the log is capped and
-    /// we only read the tail.
-    func refreshAccessMetrics(maxLines: Int = 5000) {
+    /// Metrics time range (user-selectable). `rawBytes` bounds the log tail
+    /// read; `bucketSeconds` is the timeline aggregation granularity.
+    enum Range: String, CaseIterable, Identifiable, Sendable {
+        case m15, h1, h6, d1, d7
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .m15: return "15 min"
+            case .h1: return "1 hour"
+            case .h6: return "6 hours"
+            case .d1: return "1 day"
+            case .d7: return "7 days"
+            }
+        }
+        var seconds: TimeInterval {
+            switch self {
+            case .m15: return 15 * 60
+            case .h1: return 60 * 60
+            case .h6: return 6 * 60 * 60
+            case .d1: return 24 * 60 * 60
+            case .d7: return 7 * 24 * 60 * 60
+            }
+        }
+        /// Log tail window (bytes). Records are ~300–600 B; generous over-read.
+        var rawBytes: UInt64 {
+            switch self {
+            case .m15: return 2_000_000
+            case .h1: return 4_000_000
+            case .h6: return 10_000_000
+            case .d1: return 20_000_000
+            case .d7: return 40_000_000
+            }
+        }
+        /// Timeline granularity: one point per bucket.
+        var bucketSeconds: Int {
+            switch self {
+            case .m15, .h1: return 60        // 1 minute
+            case .h6: return 5 * 60          // 5 minutes
+            case .d1: return 30 * 60         // 30 minutes
+            case .d7: return 2 * 60 * 60     // 2 hours
+            }
+        }
+        /// Human label for the bucket size (chart titles).
+        var granularityLabel: String {
+            switch self {
+            case .m15, .h1: return "minute"
+            case .h6: return "5 minutes"
+            case .d1: return "30 minutes"
+            case .d7: return "2 hours"
+            }
+        }
+        /// Max parsed records before aggregation (safety cap).
+        var maxLines: Int {
+            switch self {
+            case .m15, .h1: return 20_000
+            case .h6: return 40_000
+            case .d1, .d7: return 80_000
+            }
+        }
+    }
+
+    private(set) var metricsRange: Range = .h1
+
+    /// Tail the access log (bounded by the selected range's byte window) and
+    /// aggregate by vhost/route against the CURRENT model.
+    func refreshAccessMetrics(range: Range? = nil) {
+        if let range { metricsRange = range }
+        let range = metricsRange
         accessMetricsLoading = true
         defer { accessMetricsLoading = false }
         let url = paths.accessLog
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             accessBuckets = []
             globalStatusCounts = [:]
+            accessTimeline = []
             return
         }
         defer { try? handle.close() }
-        // Seek to ~2MB from the end (records are ~300-600 bytes; generous).
+        // Seek to the range's byte window from the end.
         let size = (try? handle.seekToEnd()) ?? 0
-        let start = size > 2_000_000 ? size - 2_000_000 : 0
+        let bytes = range.rawBytes
+        let start = size > bytes ? size - bytes : 0
         try? handle.seek(toOffset: start)
         let data = handle.readDataToEndOfFile()
         guard let text = String(data: data, encoding: .utf8) else { return }
         var lines = text.split(whereSeparator: \.isNewline).map(String.init)
         // Drop a potentially-truncated first line from the mid-file seek.
         if start > 0, lines.count > 1 { lines.removeFirst() }
-        if lines.count > maxLines { lines = Array(lines.suffix(maxLines)) }
+        if lines.count > range.maxLines { lines = Array(lines.suffix(range.maxLines)) }
 
         let parser = AccessLogMetrics()
         let records = parser.parse(lines: lines)
         accessBuckets = parser.aggregate(records, config: config)
         globalStatusCounts = parser.globalStatusCounts(records)
-        accessTimeline = Self.buildTimeline(records)
+        accessTimeline = Self.buildTimeline(records, range: range, now: Date())
     }
 
-    /// Per-minute status-class counts over the tailed window (for the
-    /// requests-over-time chart). Newest last.
-    private(set) var accessTimeline: [(minute: Date, counts: [String: Int])] = []
+    /// Status-class counts bucketed by the range's granularity, newest last,
+    /// zero-filled so the chart's x-axis is continuous (no misleading gaps
+    /// when a bucket has no traffic). Delegates to the testable core bucketing.
+    private(set) var accessTimeline: [AccessLogMetrics.TimelinePoint] = []
 
-    static func buildTimeline(_ records: [AccessLogMetrics.Record])
-        -> [(minute: Date, counts: [String: Int])] {
-        let cal = Calendar.current
-        var byMinute: [Date: [String: Int]] = [:]
-        for r in records {
-            let minute = cal.dateInterval(of: .minute, for: r.timestamp)?.start ?? r.timestamp
-            byMinute[minute, default: [:]][r.statusClass, default: 0] += 1
-        }
-        return byMinute.sorted { $0.key < $1.key }.map { (minute: $0.key, counts: $0.value) }
+    static func buildTimeline(_ records: [AccessLogMetrics.Record], range: Range,
+                              now: Date = Date()) -> [AccessLogMetrics.TimelinePoint] {
+        AccessLogMetrics().bucketedTimeline(
+            records,
+            bucketSeconds: range.bucketSeconds,
+            windowSeconds: range.seconds,
+            now: now)
     }
 
     func removeAuthProvider(_ id: UUID) {

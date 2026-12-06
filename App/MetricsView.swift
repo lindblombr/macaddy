@@ -48,6 +48,19 @@ struct MetricsView: View {
 
     private var headerBar: some View {
         HStack {
+            Picker("Time range", selection: Binding(
+                get: { model.metricsRange },
+                set: { newValue in
+                    model.refreshAccessMetrics(range: newValue)
+                })) {
+                ForEach(GatewayAppModel.Range.allCases) { range in
+                    Text(range.label).tag(range)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 420)
+
+            Spacer()
             Toggle("Auto-refresh (5s)", isOn: $autoRefresh)
                 .toggleStyle(.checkbox)
             Button("Refresh") {
@@ -56,7 +69,6 @@ struct MetricsView: View {
                     model.refreshAccessMetrics()
                 }
             }
-            Spacer()
             if model.accessMetricsLoading { ProgressView().controlSize(.small) }
         }
         .font(.callout)
@@ -94,33 +106,47 @@ struct MetricsView: View {
     // MARK: - Timeline
 
     private var timelineCard: some View {
-        Card(title: "Requests per minute") {
+        Card(title: "Requests per \(model.metricsRange.granularityLabel)") {
             if model.accessTimeline.isEmpty {
                 emptyHint("No timeline data yet.")
             } else {
                 Chart {
-                    ForEach(model.accessTimeline, id: \.minute) { point in
+                    ForEach(model.accessTimeline, id: \.bucket) { point in
                         ForEach(Self.statusClasses, id: \.self) { cls in
                             let count = point.counts[cls] ?? 0
                             if count > 0 {
                                 BarMark(
-                                    x: .value("Minute", point.minute),
+                                    x: .value("Time", point.bucket),
                                     y: .value("Requests", count))
                                     .foregroundStyle(Self.classColors[cls] ?? .secondary)
                             }
                         }
                     }
                 }
+                .chartXScale(domain: timelineDomain)
                 .chartXAxis {
-                    AxisMarks(values: .stride(by: .minute)) { _ in
+                    // Automatic stride keeps ~6 labels regardless of range —
+                    // no overlap as the window widens (was: fixed minute stride).
+                    AxisMarks(values: .automatic(desiredCount: 6)) { _ in
                         AxisGridLine()
-                        AxisValueLabel(format: .dateTime.hour().minute())
+                        if model.metricsRange == .d7 {
+                            AxisValueLabel(format: .dateTime.month(.abbreviated).day().hour())
+                        } else {
+                            AxisValueLabel(format: .dateTime.hour().minute())
+                        }
                     }
                 }
                 .frame(height: 160)
                 .chartLegend(position: .bottom)
             }
         }
+    }
+
+    /// X domain = the selected range's window, so bars sit in real time
+    /// position rather than being squeezed against the chart edges.
+    private var timelineDomain: ClosedRange<Date> {
+        let now = Date()
+        return now.addingTimeInterval(-model.metricsRange.seconds)...now
     }
 
     // MARK: - Per vhost/route

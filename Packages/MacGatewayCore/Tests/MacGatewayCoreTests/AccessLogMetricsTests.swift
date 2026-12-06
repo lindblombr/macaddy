@@ -102,6 +102,64 @@ struct AccessLogMetricsTests {
         #expect(counts["4xx"] == 1)
         #expect(counts["5xx"] == 1)
     }
+
+    // MARK: - bucketedTimeline (metrics time-range selector)
+
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func rec(status: Int, ago: TimeInterval) -> AccessLogMetrics.Record {
+        AccessLogMetrics.Record(timestamp: now - ago, status: status,
+                                durationSeconds: 0.01, host: "lab4t.xyz",
+                                uri: "/llm/x", method: "GET", remoteIP: "1.2.3.4")
+    }
+
+    @Test("buckets align to interval boundaries and zero-fill gaps")
+    func bucketAlignment() {
+        // 15-minute window, 5-minute buckets → expect 3 points.
+        let points = parser.bucketedTimeline([], bucketSeconds: 300,
+                                            windowSeconds: 900, now: now)
+        #expect(points.count == 3)
+        // Each point has empty counts (zero-filled).
+        for p in points { #expect(p.counts.isEmpty) }
+        // Buckets are 300s apart.
+        for i in 1..<points.count {
+            #expect(points[i].bucket.timeIntervalSince(points[i-1].bucket) == 300)
+        }
+    }
+
+    @Test("records land in the right bucket and count by status class")
+    func bucketCounts() {
+        let records = [
+            rec(status: 200, ago: 60),    // recent
+            rec(status: 200, ago: 100),   // same 5-min bucket as above
+            rec(status: 404, ago: 400),   // older bucket
+        ]
+        let points = parser.bucketedTimeline(records, bucketSeconds: 300,
+                                            windowSeconds: 900, now: now)
+        let withTraffic = points.filter { !$0.counts.isEmpty }
+        #expect(withTraffic.count == 2)
+        // The recent bucket holds two 2xx; the older one a single 4xx.
+        let recent = withTraffic.max { $0.bucket < $1.bucket }!
+        #expect(recent.counts["2xx"] == 2)
+        let older = withTraffic.min { $0.bucket < $1.bucket }!
+        #expect(older.counts["4xx"] == 1)
+    }
+
+    @Test("records outside the window are ignored")
+    func windowFilter() {
+        let records = [rec(status: 200, ago: 5000)]  // way outside 900s window
+        let points = parser.bucketedTimeline(records, bucketSeconds: 300,
+                                            windowSeconds: 900, now: now)
+        for p in points { #expect(p.counts.isEmpty) }
+    }
+
+    @Test("bucket count matches ceil(window/bucket)")
+    func bucketCountMath() {
+        // 1 day window, 2-hour buckets → 12 points.
+        let points = parser.bucketedTimeline([], bucketSeconds: 7200,
+                                            windowSeconds: 86400, now: now)
+        #expect(points.count == 12)
+    }
 }
 
 @Suite("M7: engine emits access logging")

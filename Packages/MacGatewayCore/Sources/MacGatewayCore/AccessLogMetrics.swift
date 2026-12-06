@@ -202,4 +202,43 @@ public struct AccessLogMetrics: Sendable {
         for r in records { counts[r.statusClass, default: 0] += 1 }
         return counts
     }
+
+    /// One timeline point: bucket-start time + per-status-class counts.
+    public struct TimelinePoint: Sendable, Equatable {
+        public let bucket: Date
+        public let counts: [String: Int]
+        public init(bucket: Date, counts: [String: Int]) {
+            self.bucket = bucket
+            self.counts = counts
+        }
+    }
+
+    /// Bucket records by a fixed interval within [now - windowSeconds, now],
+    /// zero-filled so the chart axis is continuous. Records outside the window
+    /// are ignored. Used by the metrics panel (time-range selector).
+    public func bucketedTimeline(_ records: [Record], bucketSeconds: Int,
+                                 windowSeconds: TimeInterval,
+                                 now: Date = Date()) -> [TimelinePoint] {
+        let bucket = TimeInterval(max(1, bucketSeconds))
+        let windowStart = now - windowSeconds
+        var byBucket: [Date: [String: Int]] = [:]
+        for r in records where r.timestamp >= windowStart {
+            let t = r.timestamp.timeIntervalSinceReferenceDate
+            let bucketStart = Date(timeIntervalSinceReferenceDate:
+                (t / bucket).rounded(.down) * bucket)
+            byBucket[bucketStart, default: [:]][r.statusClass, default: 0] += 1
+        }
+        var points: [TimelinePoint] = []
+        let startT = (windowStart.timeIntervalSinceReferenceDate / bucket).rounded(.up) * bucket
+        var t = startT
+        let endT = now.timeIntervalSinceReferenceDate
+        // Exclusive end: a bucket starting exactly at `now` has no elapsed
+        // time inside the window (keeps count == window/bucket on boundaries).
+        while t < endT {
+            let date = Date(timeIntervalSinceReferenceDate: t)
+            points.append(TimelinePoint(bucket: date, counts: byBucket[date] ?? [:]))
+            t += bucket
+        }
+        return points
+    }
 }
