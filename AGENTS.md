@@ -5,7 +5,7 @@ this repository. They conform to the lab4t governance standard defined in
 `SPEC.md` Part II (§7) — the governing document lives in the `lab4t-web`
 repo (`~/work/lab4t-web/SPEC.md`).
 
-## The standard (GOV-1..GOV-17 — spec, docs, distribution, deploy)
+## The standard (GOV-1..GOV-23 — spec, docs, distribution, deploy, GitHub flow)
 
 1. **Specification first.** This project's specification is `SPEC.md`
    (format: lab4t SPEC standard v1 — RFC 2119 levels, stable IDs, milestone table, decision log; it has been maintained across milestones M0–M8 and IS the reference implementation of the standard). All implementation derives from it. If code contradicts the
@@ -53,12 +53,40 @@ container exec kiac-dev-control-plane sh -c 'export KUBECONFIG=/etc/kubernetes/a
    targets, moved bundle output, changed install layout): edit, `brew style` +
    `brew install --HEAD lindblombr/macaddy` to verify, commit, push the tap.
 
-9. **Push to origin — the FINAL step (GOV-17).** After a change set is
-   committed and verified, push this repo to origin. Before pushing: remote
-   reachable, local is a fast-forward of remote (surface any divergence
-   explicitly), nothing sensitive in the pushed history. Where the user
-   requires per-push confirmation, ask per repo. Then, if the build shape
-   changed, do the Homebrew step above (it lives after the push by design).
+9. **Push to origin — the FINAL step (GOV-17).** With the GitHub flow
+   (rule 10) in place, the merged PR IS the push-to-origin event. Direct
+   pushes to `main` remain the bootstrap path until the PAT is wired, and
+   user-approved exceptions: before pushing directly, verify remote
+   reachable, local fast-forward of remote (surface divergence explicitly),
+   nothing sensitive in the pushed history. Where the user requires
+   per-push confirmation, ask per repo. Then, if the build shape changed,
+   do the Homebrew step above (it lives after the push by design).
+
+10. **GitHub-native development flow (GOV-18..23).** Changes flow through
+    GitHub, not direct pushes (direct pushes to `main` are bootstrap-only,
+    pending the PAT, or user-approved exceptions):
+
+    a. **Issue first.** Every change set starts as a GitHub issue on
+       `https://github.com/lindblombr/macaddy`: problem, approach, acceptance criteria. The SPEC change
+       (if material) is part of the same change set.
+    b. **Branch + implement.** Work on a branch tied to the issue
+       (`issue-<n>-<slug>`).
+    c. **Pull request.** Submit a PR referencing the issue (`Closes #<n>`);
+       PR body: summary, spec requirement IDs, test/verification evidence,
+       deploy notes if product-facing.
+    d. **Human review + merge.** The human reviews and merges (or explicitly
+       approves a merge). Agents never merge their own PRs without explicit
+       approval — "ready for review" is the stopping point.
+    e. **Downstream after merge.** Product page + releases (if product-facing)
+       → Homebrew formula (if build shape changed) → site deploy (with
+       confirmation per rule 7). The merged PR is the push-to-origin event.
+
+    **New projects:** the repo is created only after prompting the human for
+    the name and getting explicit confirmation (`gh repo create
+    lindblombr/<name>`). **Auth:** a PAT held by the human (`gh auth login`
+    or `GH_TOKEN`); the token is never committed, echoed, or written to any
+    file. Without auth: prepare the branch + PR content locally and report —
+    never fake the flow.
 
 ## Conventions
 

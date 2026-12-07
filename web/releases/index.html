@@ -8,50 +8,63 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-  :root {{
-    --bg-0:#0B1220; --bg-1:#101B30; --card:#131F36; --line:#22304A; --line-soft:#1B2740;
-    --ink:#E9EFF5; --ink-dim:#A7B6C6; --ink-faint:#6E8093;
-    --accent:#4FB8AE; --accent-hi:#7FD4CB;
-  }}
-  *{{box-sizing:border-box;margin:0;padding:0}}
-  body{{background:var(--bg-0);color:var(--ink);font-family:'Space Grotesk',system-ui,sans-serif;line-height:1.55}}
-  .mono{{font-family:'JetBrains Mono',monospace}}
-  .wrap{{max-width:880px;margin:0 auto;padding:0 24px}}
-  .topline{{border-bottom:1px solid var(--line-soft);padding:12px 0;font-size:.85rem}}
-  .topline .wrap{{display:flex;justify-content:space-between;align-items:center}}
-  .topline a{{color:var(--ink-dim);text-decoration:none}}
-  .topline a:hover{{color:var(--ink)}}
-  .topline .sp{{color:var(--ink-faint);font-family:'JetBrains Mono',monospace;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase}}
-  header{{padding:56px 0 28px}}
-  h1{{font-size:2.1rem;font-weight:700;letter-spacing:-.01em}}
-  h1 .accent{{color:var(--accent)}}
-  .sub{{color:var(--ink-dim);margin-top:10px;max-width:60ch}}
-  .legend{{display:flex;gap:10px;flex-wrap:wrap;margin:22px 0 8px}}
-  .pill{{font-family:'JetBrains Mono',monospace;font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;
-         padding:4px 10px;border-radius:999px;border:1px solid}}
-  .pill.feature{{color:#7FE3B0;border-color:#2C5C46;background:#12271E}}
-  .pill.enhancement{{color:#8FC7FF;border-color:#2C4A66;background:#101E2E}}
-  .pill.bugfix{{color:#FFD28F;border-color:#66512C;background:#2A2110}}
-  .pill.security{{color:#FF9E9E;border-color:#66302C;background:#2E1412}}
-  section{{padding:26px 0;border-top:1px solid var(--line-soft)}}
-  section h2{{font-size:1.25rem;font-weight:700;display:flex;align-items:center;gap:10px}}
-  .rel{{margin-top:22px}}
-  .rel-date{{font-family:'JetBrains Mono',monospace;font-size:.75rem;color:var(--ink-faint);letter-spacing:.06em}}
-  .rel h3{{font-size:1.02rem;font-weight:600;margin:4px 0 8px}}
-  ul{{list-style:none}}
-  li{{padding:7px 0 7px 18px;position:relative;color:var(--ink-dim);border-bottom:1px dashed var(--line-soft);font-size:.95rem}}
-  li:last-child{{border-bottom:none}}
-  li::before{{content:"—";position:absolute;left:0;color:var(--accent)}}
-  li b{{color:var(--ink);font-weight:600}}
-  footer{{border-top:1px solid var(--line-soft);padding:30px 0;color:var(--ink-faint);font-size:.85rem;margin-top:30px}}
-  footer a{{color:var(--ink-dim)}}
+  :root {
+    --bg-0:#0A1424; --bg-1:#0F1D33; --card:#12233C;
+    --line:#22334A; --line-soft:#1A2A40;
+    --ink:#EAF2F4; --ink-dim:#9DB2BC; --ink-faint:#6C8290;
+    --accent:#ECD39A; --accent-hi:#F6E6B4;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg-0);color:var(--ink);font-family:'Space Grotesk',system-ui,sans-serif;line-height:1.55}
+  .mono{font-family:'JetBrains Mono',monospace}
+  .wrap{max-width:880px;margin:0 auto;padding:0 24px}
+  .topline{border-bottom:1px solid var(--line-soft);padding:12px 0;font-size:.85rem}
+  .topline .wrap{display:flex;justify-content:space-between;align-items:center}
+  .topline a{color:var(--ink-dim);text-decoration:none}
+  .topline a:hover{color:var(--ink)}
+  .topline .sp{color:var(--ink-faint);font-family:'JetBrains Mono',monospace;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase}
+  header{padding:56px 0 28px}
+  h1{font-size:2.1rem;font-weight:700;letter-spacing:-.01em}
+  h1 .accent{color:var(--accent)}
+  .sub{color:var(--ink-dim);margin-top:10px;max-width:60ch}
+  .legend{display:flex;gap:10px;flex-wrap:wrap;margin:22px 0 8px}
+  .pill{font-family:'JetBrains Mono',monospace;font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;
+         padding:4px 10px;border-radius:999px;border:1px solid}
+  .pill.feature{color:#7FE3B0;border-color:#2C5C46;background:#12271E}
+  .pill.enhancement{color:#8FC7FF;border-color:#2C4A66;background:#101E2E}
+  .pill.bugfix{color:#FFD28F;border-color:#66512C;background:#2A2110}
+  .pill.security{color:#FF9E9E;border-color:#66302C;background:#2E1412}
+  section{padding:26px 0;border-top:1px solid var(--line-soft)}
+  section h2{font-size:1.25rem;font-weight:700;display:flex;align-items:center;gap:10px}
+  .rel{margin-top:22px}
+  .rel-date{font-family:'JetBrains Mono',monospace;font-size:.75rem;color:var(--ink-faint);letter-spacing:.06em}
+  .rel h3{font-size:1.02rem;font-weight:600;margin:4px 0 8px}
+  ul{list-style:none}
+  li{padding:7px 0 7px 18px;position:relative;color:var(--ink-dim);border-bottom:1px dashed var(--line-soft);font-size:.95rem}
+  li:last-child{border-bottom:none}
+  li::before{content:"—";position:absolute;left:0;color:var(--accent)}
+  li b{color:var(--ink);font-weight:600}
+  footer{border-top:1px solid var(--line-soft);padding:30px 0;color:var(--ink-faint);font-size:.85rem;margin-top:30px}
+  footer a{color:var(--ink-dim)}
+
+  .brandbar{border-bottom:1px solid var(--line-soft);background:var(--bg-1);padding:14px 0}
+  .brandbar .wrap{display:flex;align-items:center;justify-content:space-between}
+  .brandbar .brand{display:flex;align-items:center;gap:11px;text-decoration:none;color:var(--ink);font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:1.05rem}
+  .brandbar .brand img{width:30px;height:30px;border-radius:8px;object-fit:cover}
+  .brandbar .brand:hover span{color:var(--accent)}
+  .brandbar .crumb{font-family:'JetBrains Mono',monospace;font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint)}
 </style>
 </head>
 <body>
-<div class="topline"><div class="wrap">
-  <a href="../">← Macaddy product page</a>
-  <span class="sp">Macaddy · releases</span>
-</div></div>
+<header class="brandbar">
+  <div class="wrap">
+    <a class="brand" href="../">
+      <img src="../assets/macaddy-icon.png" alt="Macaddy icon">
+      <span>Macaddy</span>
+    </a>
+    <span class="crumb">releases</span>
+  </div>
+</header>
 
 <div class="wrap">
 <header>
@@ -161,7 +174,7 @@
 </div>
 
 <footer><div class="wrap">
-  Macaddy — part of <a href="../">lab4t.xyz</a>. Release history maintained by the agents that build it.
+  <a href="../">Macaddy product page</a> · part of <a href="../../">lab4t.xyz</a>. Release history maintained by the agents that build it.
 </div></footer>
 </body>
 </html>
