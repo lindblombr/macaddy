@@ -576,14 +576,22 @@ public struct ConfigEngine: Sendable {
 
     /// Render one model route → 1 or 2 Caddy route entries.
     static func renderRoute(_ route: Route, vhostHosts: [String]) throws -> [[String: Any]] {
-        // Base matchers: host + path.
-        var matchers: [[String: Any]] = []
+        // Base matchers: host + path in ONE matcher set. Caddy ORs the objects
+        // in a route's `match` array and ANDs the keys WITHIN a single object
+        // (docs: "Each matcher set is OR'ed, but matchers within a set are
+        // AND'ed together"). Emitting host and path as two separate objects —
+        // the old shape — therefore meant `host OR path`: since `path: /*`
+        // matches everything, the FIRST vhost route on a listener matched ALL
+        // hosts and every later vhost was unreachable (issue #6, registry.lab4t
+        // 404). A single set ANDs them correctly.
+        var set: [String: Any] = [:]
         if !vhostHosts.isEmpty {
-            matchers.append(["host": vhostHosts])
+            set["host"] = vhostHosts
         }
         if !route.pathPrefix.isEmpty {
-            matchers.append(["path": [route.pathPrefix]])
+            set["path"] = [route.pathPrefix]
         }
+        var matchers: [[String: Any]] = set.isEmpty ? [] : [set]
 
         // M8 (SPEC VH-10): a k8s-declared route with no resolved upstreams
         // renders a temporary 503 — the watcher will re-resolve and re-render
@@ -603,7 +611,9 @@ public struct ConfigEngine: Sendable {
             ]]
         }
 
-        // IP filter: deny → earlier sibling route returning 403; allow → extra matcher.
+        // IP filter: deny → earlier sibling route returning 403; allow → the
+        // main route also restricted to the listed ranges. The remote_ip key
+        // joins the SAME matcher set (AND), never a new object (which would OR).
         if let filter = route.ipFilter, !filter.isEmpty {
             for cidr in filter.cidrs {
                 guard isValidCIDR(cidr) else {
@@ -612,14 +622,20 @@ public struct ConfigEngine: Sendable {
             }
             if filter.mode == .deny {
                 // Deny route first so it wins; main route unchanged.
+                var denySet = set
+                denySet["remote_ip"] = ["ranges": filter.cidrs]
                 let deny: [String: Any] = [
-                    "match": matchers + [["remote_ip": ["ranges": filter.cidrs]]],
+                    "match": [denySet],
                     "handle": [["handler": "static_response", "status_code": 403, "body": "forbidden"]],
                 ]
                 return [deny] + [mainRoute(route, matchers: matchers)]
             }
-            // Allow mode: main route only matches the listed ranges.
-            matchers.append(["remote_ip": ["ranges": filter.cidrs]])
+            // Allow mode: main route only matches the listed ranges (AND).
+            if !matchers.isEmpty {
+                matchers[0]["remote_ip"] = ["ranges": filter.cidrs]
+            } else {
+                matchers = [["remote_ip": ["ranges": filter.cidrs]]]
+            }
         }
 
         return [mainRoute(route, matchers: matchers)]
