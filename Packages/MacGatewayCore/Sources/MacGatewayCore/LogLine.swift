@@ -46,26 +46,36 @@ public struct LogLine: Sendable, Identifiable, Equatable {
         } else if let errObj = obj["error"] as? [String: Any] {
             errorDetail = errObj.map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
         }
-        // Capture extra top-level context fields (uri, client_ip, hostname,
-        // unique_id, …) so structured WARNING/ERROR events stay actionable in
-        // the log viewer. Without this, e.g. a Coraza WAF block logged only
-        // "WAF rule violation detected" with no hint of WHICH request was
-        // blocked. Scoped to warn/error levels so info lines stay clean. Known
-        // protocol fields are excluded; remaining string scalars are appended
-        // as sorted key=value. Non-string values are skipped.
+        // Capture extra context fields at ALL levels (issue #4): the fields
+        // that matter for debugging are often on debug/info lines — e.g.
+        // reverse_proxy's "selected upstream" (dial=) and "upstream roundtrip"
+        // (upstream=, duration=, request.host/uri/method). Without them,
+        // runtime.log shows bare messages with zero diagnostic value.
+        // Top-level string/number scalars are appended sorted; one-level dict
+        // values flatten as prefix.key for string/number scalars only — nested
+        // structures (the huge "adjusted config" tree, header maps, arrays)
+        // are skipped so lines stay bounded.
         let level = (obj["level"] as? String) ?? "info"
         var message = (obj["msg"] as? String) ?? trimmed
-        if level == "warn" || level == "error" || level == "warning" {
-            let knownKeys: Set<String> = ["ts", "level", "logger", "msg", "error"]
-            var context: [String] = []
-            for (key, value) in obj where !knownKeys.contains(key) {
-                if let s = value as? String, !s.isEmpty {
-                    context.append("\(key)=\(s)")
+        let knownKeys: Set<String> = ["ts", "level", "logger", "msg", "error"]
+        var context: [String] = []
+        for (key, value) in obj where !knownKeys.contains(key) {
+            if let s = value as? String, !s.isEmpty {
+                context.append("\(key)=\(s)")
+            } else if let n = value as? Double {
+                context.append("\(key)=\(n)")
+            } else if let dict = value as? [String: Any] {
+                for (k, v) in dict {
+                    if let s = v as? String, !s.isEmpty {
+                        context.append("\(key).\(k)=\(s)")
+                    } else if let n = v as? Double {
+                        context.append("\(key).\(k)=\(n)")
+                    }
                 }
             }
-            if !context.isEmpty {
-                message += " — " + context.sorted().joined(separator: " ")
-            }
+        }
+        if !context.isEmpty {
+            message += " — " + context.sorted().joined(separator: " ")
         }
         return LogLine(
             timestamp: ts,
