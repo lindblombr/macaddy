@@ -140,7 +140,8 @@ struct LogLineTests {
         let line = #"{"level":"info","ts":1796489496.4,"msg":"using config from file","file":"/x.json"}"#
         let parsed = LogLine.parse(line)
         #expect(parsed.level == "info")
-        #expect(parsed.message == "using config from file")
+        // Issue #4: context fields are captured at all levels now.
+        #expect(parsed.message == "using config from file — file=/x.json")
         #expect(!parsed.raw)
         #expect(parsed.timestamp != nil)
     }
@@ -165,11 +166,51 @@ struct LogLineTests {
         #expect(parsed.message.contains("client_ip=1.2.3.4"))
     }
 
-    @Test("info lines stay clean (no context appended)")
-    func infoStaysClean() {
+    @Test("info lines capture context fields too (issue #4)")
+    func infoCapturesContext() {
+        // The old contract kept info lines bare; that stripped reverse_proxy's
+        // diagnostic fields (dial/upstream/duration) from runtime.log. Info
+        // lines now capture top-level scalars like every other level.
         let line = #"{"level":"info","ts":1796489496.4,"msg":"using config from file","file":"/x.json"}"#
         let parsed = LogLine.parse(line)
-        #expect(parsed.message == "using config from file")
+        #expect(parsed.message == "using config from file — file=/x.json")
+    }
+
+    @Test("debug reverse_proxy roundtrip captures upstream diagnostics")
+    func roundtripDiagnostics() {
+        // The exact shape Caddy emits for "upstream roundtrip" (verified
+        // against the pinned 2.11.9 binary): upstream, duration, and a nested
+        // request dict whose string scalars must flatten as request.*.
+        let line = #"{"level":"debug","ts":1796705996.6,"logger":"http.handlers.reverse_proxy","msg":"upstream roundtrip","upstream":"127.0.0.1:8675","duration":0.0033,"request":{"remote_ip":"127.0.0.1","proto":"HTTP/1.1","method":"GET","host":"registry.lab4t.xyz","uri":"/","headers":{"X-Forwarded-For":["127.0.0.1"]}}}"#
+        let parsed = LogLine.parse(line)
+        #expect(parsed.message.contains("upstream=127.0.0.1:8675"))
+        #expect(parsed.message.contains("duration=0.0033"))
+        #expect(parsed.message.contains("request.host=registry.lab4t.xyz"))
+        #expect(parsed.message.contains("request.uri=/"))
+        #expect(parsed.message.contains("request.method=GET"))
+        // Nested arrays (headers) are skipped — lines stay bounded.
+        #expect(!parsed.message.contains("X-Forwarded-For"))
+    }
+
+    @Test("debug selected upstream captures the dial")
+    func selectedUpstreamDial() {
+        let line = #"{"level":"debug","ts":1796705996.6,"logger":"http.handlers.reverse_proxy","msg":"selected upstream","dial":"127.0.0.1:8675","total_upstreams":1}"#
+        let parsed = LogLine.parse(line)
+        #expect(parsed.message.contains("dial=127.0.0.1:8675"))
+        #expect(parsed.message.contains("total_upstreams=1"))
+    }
+
+    @Test("deeply nested dicts do not balloon the line")
+    func nestedStructuresStayBounded() {
+        // The "adjusted config" debug line carries the whole server tree;
+        // one-level flattening must not recurse into nested dicts/arrays.
+        let line = #"{"level":"debug","msg":"adjusted config","http":{"servers":{"srv0":{"listen":[":8443"],"routes":[{"handle":[{"handler":"reverse_proxy"}]}]}}}}"#
+        let parsed = LogLine.parse(line)
+        #expect(parsed.message.hasPrefix("adjusted config"))
+        // Only first-level string/number scalars of "http" would appear;
+        // "servers" is a dict -> skipped, so nothing from the tree leaks in.
+        #expect(!parsed.message.contains("srv0"))
+        #expect(!parsed.message.contains("8443"))
     }
 }
 
