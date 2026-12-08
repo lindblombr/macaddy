@@ -23,13 +23,51 @@ struct ConfigEngineRenderTests {
 
         let routes = srv["routes"] as! [[String: Any]]
         #expect(routes.count == 1)
+        // Issue #6: host and path live in ONE matcher set (Caddy ORs separate
+        // objects; ANDs keys within one). Two objects would mean host OR path.
         let match = routes[0]["match"] as! [[String: Any]]
+        #expect(match.count == 1)
         #expect(match[0]["host"] as? [String] == ["localhost"])
-        #expect(match[1]["path"] as? [String] == ["/*"])
+        #expect(match[0]["path"] as? [String] == ["/*"])
         let handle = routes[0]["handle"] as! [[String: Any]]
         #expect(handle[0]["handler"] as? String == "reverse_proxy")
         let ups = handle[0]["upstreams"] as! [[String: Any]]
         #expect(ups[0]["dial"] as? String == "127.0.0.1:8000")
+    }
+
+    @Test("multi-vhost listener: each vhost route carries its own host in ONE matcher set (issue #6)")
+    func multiVhostMatcherSets() throws {
+        // The registry.lab4t.xyz 404: two vhosts on one listener. The old
+        // renderer emitted match:[{host},{path}] — two matcher SETS, which
+        // Caddy ORs — so the first vhost's route (path /*) matched every host
+        // and the second vhost was unreachable. Each route must now carry a
+        // single set containing BOTH host and path (AND semantics).
+        let routeA = Route(pathPrefix: "/*", upstreams: [Upstream(dial: "127.0.0.1:9001")])
+        let routeB = Route(pathPrefix: "/*", upstreams: [Upstream(dial: "127.0.0.1:9002")])
+        let config = GatewayConfig(listeners: [
+            Listener(port: 8443, vhosts: [
+                VHost(hosts: ["lab4t.xyz"], routes: [routeA]),
+                VHost(hosts: ["registry.lab4t.xyz"], routes: [routeB]),
+            ])
+        ])
+        let data = try engine.render(config, adminPort: 19090)
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let srv = (((obj["apps"] as! [String: Any])["http"] as! [String: Any])["servers"] as! [String: Any])["srv0"] as! [String: Any]
+        let routes = srv["routes"] as! [[String: Any]]
+
+        // Collect the (host, dial) pairs from the vhost proxy routes.
+        var hostToDial: [String: String] = [:]
+        for r in routes {
+            let match = r["match"] as? [[String: Any]] ?? []
+            let handle = r["handle"] as? [[String: Any]] ?? []
+            guard handle.first?["handler"] as? String == "reverse_proxy" else { continue }
+            #expect(match.count == 1, "each vhost route must be ONE matcher set, got \(match.count)")
+            guard let host = match[0]["host"] as? [String],
+                  let ups = handle[0]["upstreams"] as? [[String: Any]] else { continue }
+            hostToDial[host[0]] = ups[0]["dial"] as? String
+        }
+        #expect(hostToDial["lab4t.xyz"] == "127.0.0.1:9001")
+        #expect(hostToDial["registry.lab4t.xyz"] == "127.0.0.1:9002")
     }
 
     @Test("render is deterministic (stable snapshots)")
