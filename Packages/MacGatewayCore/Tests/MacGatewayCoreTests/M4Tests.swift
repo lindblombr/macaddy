@@ -264,6 +264,62 @@ struct M4RenderTests {
         #expect(portalPaths.contains("/assets/*"))
     }
 
+    // MARK: - Issue #5: portal routes must not capture opted-out vhosts
+
+    /// Render helper: find the portal (authenticator) route and return its
+    /// host matcher, if any.
+    func portalHosts(_ data: Data) throws -> [String]? {
+        let rs = try routes(data)
+        let portal = try route(matchingPath: "/oauth2/*", in: rs)
+        let match = portal["match"] as! [[String: Any]]
+        #expect(match.count == 1, "portal route must be ONE matcher set (issue #6)")
+        return match[0]["host"] as? [String]
+    }
+
+    @Test("opted-out vhost is excluded from the portal's host scope (issue #5)")
+    func portalScopedAwayFromOptedOutVhost() throws {
+        // The live registry.lab4t.xyz case: one auth vhost, one opted-out
+        // vhost on the same listener. The portal must scope to the auth host
+        // only, so the public vhost's /login and /assets/* reach its own
+        // backend instead of being captured.
+        var publicRoute = Route(pathPrefix: "/*", upstreams: [Upstream(dial: "127.0.0.1:8675")])
+        // Explicit RouteAuth.none — a bare .none would resolve to Optional.none
+        // (the same trap M4Tests.routeOptOut documents).
+        publicRoute.auth = RouteAuth.none
+        var cfg = baseConfig()
+        // baseConfig's gw.test route has auth == nil → inherit → gated.
+        cfg.listeners[0].vhosts.append(VHost(hosts: ["registry.test"], routes: [publicRoute]))
+        let data = try engine.render(cfg, adminPort: 19090)
+        let hosts = try portalHosts(data)
+        #expect(hosts == ["gw.test"], "portal must scope to the non-opted-out host only")
+    }
+
+    @Test("all vhosts opted out → no portal routes at all (issue #5)")
+    func noPortalWhenEverythingOptedOut() throws {
+        // Safety direction: if every vhost explicitly opted out, emitting a
+        // host-agnostic portal would recreate the bug (capturing public
+        // vhosts). Nothing is gated, so nothing needs logging into — emit
+        // nothing. The portal reappears automatically once a route is gated.
+        var cfg = baseConfig(routeAuth: RouteAuth.none)
+        let data = try engine.render(cfg, adminPort: 19090)
+        let rs = try routes(data)
+        let hasPortal = rs.contains { r in
+            let match = (r["match"] as? [[String: Any]]) ?? []
+            return match.contains { ($0["path"] as? [String])?.contains("/oauth2/*") == true }
+        }
+        #expect(!hasPortal, "no portal route may be emitted when every vhost opted out")
+    }
+
+    @Test("nothing opted out → portal stays host-agnostic (no behavior change)")
+    func portalUnscopedWhenNothingOptedOut() throws {
+        // baseConfig: single vhost, route inherits auth → gated. No opt-outs,
+        // so scoping would be a no-op; the portal must stay host-agnostic
+        // (pre-#5 shape) and the login flow must keep working.
+        let data = try engine.render(baseConfig(), adminPort: 19090)
+        let hosts = try portalHosts(data)
+        #expect(hosts == nil, "portal must have no host matcher when nothing opted out")
+    }
+
     @Test("multi-provider portal keeps the chooser (no login redirect route)")
     func multiProviderKeepsChooser() throws {
         var cfg = baseConfig()
