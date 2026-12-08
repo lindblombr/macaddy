@@ -71,6 +71,50 @@ public struct ConfigEngine: Sendable {
                 continue
             }
 
+            // Issue #5: the portal routes below are emitted ONCE per listener
+            // and would otherwise match on PATH ONLY — host-agnostic. That made
+            // them capture the portal namespaces (/login*, /oauth2/*, /assets/*,
+            // /favicon*, /logout) on EVERY vhost of the listener, including
+            // vhosts whose routes explicitly opted out of auth (RouteAuth.none):
+            // registry.lab4t.xyz's /login 302'd to the Google portal and its
+            // /assets/* was swallowed instead of proxied (user-reported
+            // 2026-12-08).
+            //
+            // Scoping rule: a vhost "opts out of the portal" when ALL of its
+            // routes are RouteAuth.none. Opted-out hosts are excluded from the
+            // portal's host set. Safety valve: if EVERY vhost opted out (the
+            // pre-gating setup state — auth configured, no routes gated yet),
+            // the portal stays host-agnostic exactly as before, so the login
+            // page never disappears mid-setup. Mixed listeners scope correctly:
+            // public vhosts keep their own paths, auth vhosts keep the portal.
+            var portalOptOutHosts: [String] = []
+            for vhost in listener.vhosts {
+                let allOptedOut = !vhost.routes.isEmpty
+                    && vhost.routes.allSatisfy { $0.auth == RouteAuth.none }
+                guard allOptedOut else { continue }
+                for h in vhost.hosts where !portalOptOutHosts.contains(h) {
+                    portalOptOutHosts.append(h)
+                }
+            }
+            // The portal's host set: every known host minus the opted-out ones.
+            // Emit/scope decision:
+            //  - no hosts declared anywhere (catch-all vhosts): cannot scope →
+            //    host-agnostic portal (pre-#5 shape).
+            //  - every host opted out: the portal would ONLY capture public
+            //    vhosts (the reported bug) → emit no portal routes at all.
+            //    Nothing is gated, so nothing needs logging into; the portal
+            //    reappears automatically as soon as a route is gated.
+            //  - mixed: scope to the non-opted-out hosts.
+            //  - nothing opted out: host-agnostic == scoping to everything.
+            var allHosts: [String] = []
+            for vhost in listener.vhosts {
+                for h in vhost.hosts where !allHosts.contains(h) { allHosts.append(h) }
+            }
+            let portalHosts = allHosts.filter { !portalOptOutHosts.contains($0) }
+            let portalEmit = allHosts.isEmpty || !portalHosts.isEmpty
+            let portalScopeHosts: [String]? =
+                (allHosts.isEmpty || portalHosts.count == allHosts.count) ? nil : portalHosts
+
             for vhost in listener.vhosts {
                 for route in vhost.routes {
                     // M8: a route declaring a k8s back-end is allowed to have
@@ -171,8 +215,18 @@ public struct ConfigEngine: Sendable {
             // unstyled/broken (user-reported 2026-12-06). On path-specific
             // vhosts (lab4t.xyz) this was masked because /assets/* fell through
             // to no match and was served unauthenticated.
-            if let auth = config.auth, auth.isEnabled {
+            if let auth = config.auth, auth.isEnabled, portalEmit {
                 let loginPath = auth.policy.authURLPath.isEmpty ? "/login" : auth.policy.authURLPath
+                // Issue #5: scope the portal namespaces to the non-opted-out
+                // hosts. host+path live in ONE matcher set (issue #6: separate
+                // objects would OR). `portalScopeHosts == nil` means host-
+                // agnostic (catch-all vhosts, or nothing opted out) — the
+                // pre-#5 shape, where scoping is impossible or a no-op.
+                func portalMatcher(_ paths: [String]) -> [String: Any] {
+                    var m: [String: Any] = ["path": paths]
+                    if let hosts = portalScopeHosts { m["host"] = hosts }
+                    return m
+                }
                 // Single-provider auto-redirect: caddy-security always renders
                 // a provider chooser (its auto_redirect_url UI field is defined
                 // but never consumed — probe-verified 2026-12-06). When the
@@ -184,7 +238,7 @@ public struct ConfigEngine: Sendable {
                 let singleProviderRealm: String? =
                     auth.providers.count == 1 ? (auth.providers[0].realm ?? auth.providers[0].name) : nil
                 let portalRoute: [String: Any] = [
-                    "match": [["path": ["\(loginPath)*", "/oauth2/*", "/assets/*", "/favicon*", "/logout"]]],
+                    "match": [portalMatcher(["\(loginPath)*", "/oauth2/*", "/assets/*", "/favicon*", "/logout"])],
                     "handle": [[
                         "handler": "subroute",
                         "routes": [[
@@ -199,7 +253,7 @@ public struct ConfigEngine: Sendable {
                 routes.insert(portalRoute, at: 0)
                 if let realm = singleProviderRealm, !realm.isEmpty {
                     let loginRedirectRoute: [String: Any] = [
-                        "match": [["path": ["\(loginPath)", "\(loginPath)/*"]]],
+                        "match": [portalMatcher(["\(loginPath)", "\(loginPath)/*"])],
                         "handle": [[
                             "handler": "subroute",
                             "routes": [[
