@@ -9,6 +9,12 @@ BUNDLE_ID := com.macaddy.app
 
 generate:
 	xcodegen generate
+	@# Xcode registers every DerivedData build with Launch Services under the
+	@# SAME bundle ID. A stale DerivedData copy can then win `open -a` and run
+	@# pre-fix code against the live gateway (seen 2026-12-10: the #6 matcher
+	@# and #5 portal fixes silently regressed). Wipe them so only the
+	@# /Applications install can resolve. Safe: DerivedData is disposable.
+	@rm -rf ~/Library/Developer/Xcode/DerivedData/Macaddy-* 2>/dev/null || true
 
 build:
 	xcodebuild -project Macaddy.xcodeproj -scheme Macaddy \
@@ -64,7 +70,12 @@ install: build
 		-f "$(INSTALL_PATH)" 2>/dev/null || true; \
 	touch "$(INSTALL_PATH)"; \
 	echo "==> installed $(BUNDLE_ID) -> $(INSTALL_PATH)"; \
-	echo "    launch with: open -a $(APP_NAME)"
+	# Launch the INSTALLED copy explicitly. `open -a Macaddy` resolves via
+	# Launch Services, which can pick a stale Xcode DerivedData build that
+	# happens to share the bundle ID — that ghost predates the fixes and
+	# silently re-regresses the running gateway (seen 2026-12-10).
+	echo "==> launching $(INSTALL_PATH)"; \
+	open "$(INSTALL_PATH)"
 
 clean:
 	rm -rf .build dist Macaddy.xcodeproj
