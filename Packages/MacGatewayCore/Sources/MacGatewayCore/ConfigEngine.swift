@@ -654,12 +654,17 @@ public struct ConfigEngine: Sendable {
         if route.k8sBackend != nil, route.upstreams.isEmpty {
             let ns = route.k8sBackend?.namespace ?? "?"
             let name = route.k8sBackend?.name ?? "?"
+            // NOTE: static_response has NO status_text field in Caddy 2.11.9
+            // (probe-verified via `caddy adapt`: only body/status_code/etc.).
+            // Emitting status_text made `caddy validate` reject the WHOLE
+            // config ("unknown field status_text"), so every apply carrying an
+            // unresolved k8s route failed validation and never landed — the
+            // route kept the old (possibly dead) dial. Issue #10.
             return [[
                 "match": matchers,
                 "handle": [[
                     "handler": "static_response",
                     "status_code": 503,
-                    "status_text": "k8s backend resolving",
                     "body": "503: k8s back-end \(ns)/\(name) has not resolved yet; the gateway will retry automatically.",
                 ]],
             ]]
