@@ -195,8 +195,21 @@ final class GatewayAppModel {
                     await activity.record(category: .config,
                                           message: "k8s back-end \(id) resolved to \(address)")
                 }
-            case .unchanged:
-                break // silent (DD-3 discipline)
+            case .unchanged(let address):
+                // Reconcile the MODEL against the watcher's last-known-good.
+                // The poll outcome only compares addresses against the
+                // watcher's own memory — it says nothing about what the model
+                // actually holds. If the model's upstream got reset out from
+                // under the watcher (a rollback after a rejected apply, or a
+                // re-declaration that clears upstreams), every poll keeps
+                // returning .unchanged and the route sits on the 503
+                // placeholder forever with no upstream.dial (user-reported
+                // 2026-12-10). Re-sync whenever the model disagrees.
+                if applyResolvedUpstream(entry.backend, address: address) {
+                    changed = true
+                    await activity.record(category: .config,
+                                          message: "k8s back-end \(id) re-synced to \(address) (model had drifted)")
+                }
             case .stale(let address, let why):
                 // Keep serving `address`; announce once, not every cycle.
                 if !k8sStaleAnnounced.contains(id) {
