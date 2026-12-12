@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import os.log
 
 /// Issue #15: panel identifiers. Retained from the (removed) per-panel menu
@@ -30,6 +31,13 @@ final class WindowRouter {
 
     private static let log = OSLog(subsystem: "com.macaddy.app", category: "nav")
 
+    /// SwiftUI's openWindow action, captured from ContentView's environment.
+    /// Used when no window exists: openWindow(id: "main") is the SUPPORTED
+    /// programmatic way to create a WindowGroup window (sendAction's
+    /// newWindowForTab: has no handler when no window is open — the closed-
+    /// window failure the user reported 2026-12-12).
+    nonisolated(unsafe) static var openWindow: ((String) -> Void)?
+
     private init() {}
 
     /// Show the main window. `panel` is retained in the signature for source
@@ -56,12 +64,18 @@ final class WindowRouter {
                NSApp.windows.count, contentWindows.count, states)
 
         if contentWindows.isEmpty {
-            // No window exists (closed, or headless login launch). The
-            // supported creation path for a WindowGroup app is the standard
-            // File > New Window action; .commands in MacaddyApp wires it.
-            let sent = NSApp.sendAction(Selector(("newWindowForTab:")), to: nil, from: nil)
-            os_log("no content window — sendAction(newWindowForTab:) handled=%{public}d",
-                   log: Self.log, type: .info, sent ? 1 : 0)
+            // No window exists (closed, or headless login launch). Use
+            // SwiftUI's openWindow action (captured from ContentView's
+            // environment) — the supported programmatic window creation.
+            // Fallback: sendAction(newWindowForTab:) for the pre-id path.
+            if let open = Self.openWindow {
+                os_log("no content window — openWindow(id:main)", log: Self.log, type: .info)
+                open("main")
+            } else {
+                let sent = NSApp.sendAction(Selector(("newWindowForTab:")), to: nil, from: nil)
+                os_log("openWindow NOT captured — sendAction handled=%{public}d",
+                       log: Self.log, type: .info, sent ? 1 : 0)
+            }
         } else {
             for win in contentWindows {
                 if win.isMiniaturized { win.deminiaturize(nil) }
