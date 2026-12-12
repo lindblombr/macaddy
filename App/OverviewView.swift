@@ -122,15 +122,37 @@ struct OverviewView: View {
 
     private var lifecycleCard: some View {
         Card(title: "Lifecycle") {
-            HStack(spacing: 12) {
-                Button("Start") { Task { try? await model.startRuntime() } }
-                    .disabled(model.isRuntimeRunning || !model.installer.isInstalled)
-                Button("Stop") { Task { await model.stopRuntime() } }
-                    .disabled(!model.isRuntimeRunning)
-                Button("Restart") { Task { await model.restartRuntime() } }
-                    .disabled(!model.isRuntimeRunning)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Button("Start") { Task { try? await model.startRuntime() } }
+                        .disabled(model.isRuntimeRunning || !model.installer.isInstalled)
+                    Button("Stop") { Task { await model.stopRuntime() } }
+                        .disabled(!model.isRuntimeRunning)
+                    Button("Restart") { Task { try? await model.restartRuntime() } }
+                        .disabled(!model.isRuntimeRunning)
+                    Spacer()
+                }
+                Divider()
+                // Issue #13: login-item registration. Starts the app (and
+                // thus the proxy) at login, so the gateway is up after a
+                // reboot without a manual launch.
+                Toggle(isOn: Binding(
+                    get: { model.launchAtLogin },
+                    set: { newValue in
+                        // setLaunchAtLogin records success in problems +
+                        // activity; surface hard failures here.
+                        try? model.setLaunchAtLogin(newValue)
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Start at login").font(.callout)
+                        Text("Registers Macaddy as a login item. The gateway comes up at boot; approve it once in System Settings → General → Login Items if macOS asks.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
             }
-            .controlSize(.regular)
         }
     }
 
