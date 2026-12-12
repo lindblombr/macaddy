@@ -2,8 +2,12 @@ import SwiftUI
 import MacGatewayCore
 
 /// Root window: sidebar navigation per SPEC §8.
+///
+/// Issue #13: the model is injected (owned by MacaddyApp) rather than created
+/// here, so the AppDelegate can start the proxy at app launch even when this
+/// window never renders (login-item / headless launch).
 struct ContentView: View {
-    @State private var model = GatewayAppModel()
+    @Bindable var model: GatewayAppModel
     @State private var panel: Panel? = .overview
 
     var body: some View {
@@ -44,13 +48,12 @@ struct ContentView: View {
             // Publish for the AppDelegate's signal-time child reaping
             // (orphan bug fix, 2026-12-05).
             AppDelegate.sharedModel = model
-            // LR-4/OC-2: resume the proxy automatically at launch.
+            // Issue #13: proxy auto-start + background loops now run from
+            // AppDelegate.applicationDidFinishLaunching (app launch), so a
+            // login-item launch with no rendered window still starts them.
+            // These calls remain as harmless idempotent nudges.
             Task { await model.autoStartIfNeeded() }
-            // M6: resume the DDNS poll loop if configured.
-            model.refreshDDNS()
-            // M8: resume the k8s route watcher if any route declares a
-            // k8s back-end (no-op otherwise).
-            model.refreshK8sWatcher()
+            model.resumeBackgroundLoopsIfNeeded()
         }
     }
 

@@ -195,8 +195,21 @@ final class GatewayAppModel {
                     await activity.record(category: .config,
                                           message: "k8s back-end \(id) resolved to \(address)")
                 }
-            case .unchanged:
-                break // silent (DD-3 discipline)
+            case .unchanged(let address):
+                // Reconcile the MODEL against the watcher's last-known-good.
+                // The poll outcome only compares addresses against the
+                // watcher's own memory — it says nothing about what the model
+                // actually holds. If the model's upstream got reset out from
+                // under the watcher (a rollback after a rejected apply, or a
+                // re-declaration that clears upstreams), every poll keeps
+                // returning .unchanged and the route sits on the 503
+                // placeholder forever with no upstream.dial (user-reported
+                // 2026-12-10). Re-sync whenever the model disagrees.
+                if applyResolvedUpstream(entry.backend, address: address) {
+                    changed = true
+                    await activity.record(category: .config,
+                                          message: "k8s back-end \(id) re-synced to \(address) (model had drifted)")
+                }
             case .stale(let address, let why):
                 // Keep serving `address`; announce once, not every cycle.
                 if !k8sStaleAnnounced.contains(id) {
@@ -387,8 +400,13 @@ final class GatewayAppModel {
     // MARK: - Auto-start (LR-4 / OC-2)
 
     /// Start the proxy automatically at app launch when the runtime is
-    /// installed and the user hasn't disabled auto-start. Called from
-    /// ContentView.onAppear.
+    /// installed and the user hasn't disabled auto-start.
+    ///
+    /// Issue #13: this is now driven from AppDelegate.applicationDidFinishLaunching
+    /// (app launch), NOT from ContentView.onAppear (window render). A
+    /// login-item launch that never brings a window to the front still starts
+    /// the proxy. ContentView.onAppear keeps calling it as a harmless nudge
+    /// (it no-ops when already running), but is no longer the trigger.
     func autoStartIfNeeded() async {
         guard installer.isInstalled else { return }
         let settings = (try? store.loadSettingsOrDefault()) ?? .default
@@ -402,10 +420,73 @@ final class GatewayAppModel {
         }
     }
 
-    init(paths: GatewayPaths = .live, secrets: (any SecretStore)? = nil) {
+    /// Resume the background loops (DDNS poll, k8s route watcher) at app
+    /// launch. Issue #13: also moved off ContentView.onAppear so a headless
+    /// login-item launch keeps the watcher/resolvers alive. Idempotent.
+    func resumeBackgroundLoopsIfNeeded() {
+        refreshDDNS()
+        refreshK8sWatcher()
+    }
+
+    // MARK: - Login item (issue #13)
+
+    /// Whether the app is registered as a macOS login item.
+    private(set) var launchAtLogin: Bool = false
+    /// Injected for tests; defaults to the real SMAppService implementation.
+    private let loginItems: any LoginItemManaging
+
+    /// Re-read the persisted launchAtLogin preference and sync it with the
+    /// actual SMAppService registration state. Called at app launch so the
+    /// UI toggle reflects reality (the user may have flipped it in System
+    /// Settings, or a re-install may have dropped the registration).
+    func refreshLoginItemState() {
+        let settings = (try? store.loadSettingsOrDefault()) ?? .default
+        launchAtLogin = settings.launchAtLogin
+        // If the setting says on but registration is gone (reinstall, MDM
+        // wipe), try to re-register; if it says off but we're registered,
+        // unregister. Keeps settings.json and System Settings in agreement.
+        let registered: Bool
+        switch loginItems.status {
+        case .notRegistered, .notFound, .notApproved:
+            registered = false
+        case .requiresApproval:
+            registered = true
+        }
+        if settings.launchAtLogin && !registered {
+            try? loginItems.register()
+        } else if !settings.launchAtLogin && registered {
+            try? loginItems.unregister()
+        }
+        launchAtLogin = settings.launchAtLogin
+    }
+
+    /// Toggle the login-item registration and persist the preference.
+    /// Throws on registration failure so the UI can surface it.
+    func setLaunchAtLogin(_ enabled: Bool) throws {
+        if enabled {
+            try loginItems.register()
+        } else {
+            try loginItems.unregister()
+        }
+        launchAtLogin = enabled
+        var settings = (try? store.loadSettingsOrDefault()) ?? .default
+        settings.launchAtLogin = enabled
+        try store.saveSettings(settings)
+        let message = enabled ? "Registered as login item (starts at login)"
+                              : "Removed login item"
+        problems.append(message)
+        Task { @MainActor [weak self] in
+            await self?.activity.record(category: .runtime, message: message)
+        }
+    }
+
+    init(paths: GatewayPaths = .live, secrets: (any SecretStore)? = nil,
+         loginItems: (any LoginItemManaging)? = nil) {
         self.paths = paths
         self.store = GatewayStore(paths: paths)
         self.installer = RuntimeInstaller(paths: paths)
+        // Issue #13: login-item registration (SMAppService). Injectable for tests.
+        self.loginItems = loginItems ?? SMAppServiceLoginItem()
         // A-7: secrets live in the login keychain; the model carries refs.
         // Injection point for tests/previews (InMemorySecretStore).
         let secretStore = secrets ?? KeychainSecretStore()

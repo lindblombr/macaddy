@@ -66,6 +66,13 @@ public struct GatewayStore: Sendable {
         public var autoStart: Bool
         /// UP-6: apply runtime updates automatically when available.
         public var autoUpdateRuntime: Bool
+        /// Issue #13: register the app as a macOS login item (SMAppService)
+        /// so the gateway comes up at login without a manual launch. Distinct
+        /// from `autoStart`: that one controls whether the PROXY starts when
+        /// the app opens; this controls whether the APP itself opens at login.
+        /// Custom Codable so settings.json written before this field existed
+        /// still decodes (defaults to off — opt-in).
+        public var launchAtLogin: Bool
         /// Debug logging: "INFO" (default) or "DEBUG". DEBUG surfaces the
         /// security plugin's ACL/session decision logs — the only way to see
         /// WHY a gated request was denied. Custom Codable so settings.json
@@ -73,22 +80,24 @@ public struct GatewayStore: Sendable {
         public var logLevel: String
 
         public init(autoStart: Bool = true, autoUpdateRuntime: Bool = false,
-                    logLevel: String = "INFO") {
+                    launchAtLogin: Bool = false, logLevel: String = "INFO") {
             self.autoStart = autoStart
             self.autoUpdateRuntime = autoUpdateRuntime
+            self.launchAtLogin = launchAtLogin
             self.logLevel = logLevel
         }
 
         public var isDebug: Bool { logLevel.uppercased() == "DEBUG" }
 
         private enum CodingKeys: String, CodingKey {
-            case autoStart, autoUpdateRuntime, logLevel
+            case autoStart, autoUpdateRuntime, launchAtLogin, logLevel
         }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             autoStart = try c.decodeIfPresent(Bool.self, forKey: .autoStart) ?? true
             autoUpdateRuntime = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateRuntime) ?? false
+            launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
             logLevel = try c.decodeIfPresent(String.self, forKey: .logLevel) ?? "INFO"
         }
 
@@ -96,6 +105,7 @@ public struct GatewayStore: Sendable {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(autoStart, forKey: .autoStart)
             try c.encode(autoUpdateRuntime, forKey: .autoUpdateRuntime)
+            try c.encode(launchAtLogin, forKey: .launchAtLogin)
             try c.encode(logLevel, forKey: .logLevel)
         }
 
