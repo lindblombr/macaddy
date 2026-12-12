@@ -128,7 +128,11 @@ extension MenuBarController: NSMenuDelegate {
             let item = NSMenuItem(title: panel.title,
                                   action: #selector(MenuBarController.navigate(_:)), keyEquivalent: "")
             item.target = MenuBarController.shared
-            item.representedObject = panel.id
+            // representedObject must be an ObjC-bridgable type for the
+            // as? String cast in navigate() to succeed — store the RAW VALUE,
+            // not the enum (storing the enum made every cast fail silently,
+            // so menu clicks did nothing; user-reported 2026-12-12).
+            item.representedObject = panel.id.rawValue
             menu.addItem(item)
         }
 

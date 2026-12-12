@@ -45,6 +45,19 @@ struct MacaddyApp: App {
         WindowGroup {
             ContentView(model: model)
         }
+        // Issue #15: a standard File > New Window command. SwiftUI's
+        // WindowGroup wires this to `newWindowForTab:`, which is the
+        // supported way to create a window when none is open. WindowRouter
+        // dispatches it so a menu-bar navigation can re-open the window from
+        // a headless/login-item launch (no Dock click required).
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Window") {
+                    NSApp.sendAction(Selector(("newWindowForTab:")), to: nil, from: nil)
+                }
+                .keyboardShortcut("n", modifiers: .command)
+            }
+        }
     }
 }
 

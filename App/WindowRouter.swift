@@ -18,7 +18,7 @@ enum PanelID: String, CaseIterable, Sendable {
 /// ContentView observes. Keeping the handoff here (not in the model) keeps
 /// the model UI-free.
 @MainActor
-final class WindowRouter {
+final class WindowRouter: ObservableObject {
     static let shared = WindowRouter()
 
     /// The panel the next-rendered window should select. ContentView reads
@@ -26,29 +26,39 @@ final class WindowRouter {
     /// panel".
     private(set) var pendingPanel: PanelID?
 
+    /// Monotonic counter bumped on every show(panel:) request. ContentView
+    /// observes this via onChange so a menu-bar navigation switches the panel
+    /// EVEN WHEN the window is already open (onAppear only fires once). 0 =
+    /// no request pending.
+    @Published private(set) var pendingToken: Int = 0
+
     private init() {}
 
     /// Show the main window, optionally selecting a panel.
     func show(panel: PanelID? = nil) {
         pendingPanel = panel
+        pendingToken += 1
         NSApp.activate(ignoringOtherApps: true)
-        // If no visible window exists, nudge SwiftUI to create one. The
-        // reliable AppKit path for a WindowGroup app is the standard
-        // "newWindowForTab:" action (what ⌘N / the reopen flow dispatch).
-        // If a window already exists, activation above brings it forward.
+        NSApp.unhide(nil)
+        // A WindowGroup app with NO live window needs an explicit "create a
+        // window" action — activation alone does not create one. The supported
+        // path is SwiftUI's `newWindowForTab:` (wired to File > New Window,
+        // added in MacaddyApp .commands). The old code checked
+        // `NSApp.responds(to:)` first, which is false for a responder-chain
+        // action like this, so it silently did nothing (user-reported
+        // 2026-12-12: menu items didn't re-open the window). sendAction walks
+        // the responder chain and reaches the WindowGroup's handler.
         let hasVisible = NSApp.windows.contains { $0.isVisible && $0.canBecomeMain }
         if !hasVisible {
-            NSApp.unhide(nil)
-            let sel = Selector(("newWindowForTab:"))
-            if NSApp.responds(to: sel) {
-                NSApp.sendAction(sel, to: nil, from: nil)
-            }
+            NSApp.sendAction(Selector(("newWindowForTab:")), to: nil, from: nil)
         }
     }
 
-    /// ContentView calls this on appear to pick up a pending panel request.
+    /// ContentView calls this on appear (and on every pendingToken change) to
+    /// pick up a pending panel request. Resets the token to 0 so the NEXT
+    /// request for the same panel still fires onChange.
     func consumePendingPanel() -> PanelID? {
-        defer { pendingPanel = nil }
+        defer { pendingPanel = nil; pendingToken = 0 }
         return pendingPanel
     }
 }

@@ -61,6 +61,19 @@ struct ContentView: View {
                 panel = mapped
             }
         }
+        // Issue #15: observe the menu-bar panel handoff CONTINUOUSLY, not just
+        // on appear. onAppear fires once; if the window is already open and the
+        // user picks a different panel from the menu bar, there is no new
+        // onAppear to pick up the request. A polling onChange on the router's
+        // pending token switches the panel live. (The token bumps on every
+        // WindowRouter.show(panel:) call, so this fires exactly when the menu
+        // bar requests a panel.)
+        .onChange(of: WindowRouter.shared.pendingToken) { _, token in
+            guard token > 0,
+                  let requested = WindowRouter.shared.consumePendingPanel(),
+                  let mapped = Self.panel(for: requested) else { return }
+            panel = mapped
+        }
     }
 
     enum Panel: Hashable { case overview, listeners, tls, ddns, auth, activity, metrics, doctor, history, config, requests, logs }
