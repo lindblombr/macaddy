@@ -337,6 +337,29 @@ struct GatewayStoreTests {
         #expect(!decoded.isDebug)
         #expect(decoded.autoStart)
     }
+
+    @Test("settings: launchAtLogin persists and defaults to off (issue #13)")
+    func settingsLaunchAtLogin() throws {
+        let paths = tempPaths()
+        let store = GatewayStore(paths: paths)
+        // Opt-in: a fresh install must NOT register a login item on its own.
+        #expect(try store.loadSettingsOrDefault().launchAtLogin == false)
+        var s = GatewayStore.Settings.default
+        s.launchAtLogin = true
+        try store.saveSettings(s)
+        #expect(try store.loadSettings().launchAtLogin == true)
+    }
+
+    @Test("settings decode back-compat: missing launchAtLogin key defaults to off")
+    func settingsLaunchAtLoginBackCompat() throws {
+        // settings.json written before issue #13 must still decode with the
+        // login item OFF (opt-in), not throw and not silently enable.
+        let legacy = #"{"autoStart":true,"autoUpdateRuntime":false,"logLevel":"INFO"}"#
+        let decoded = try JSONDecoder().decode(
+            GatewayStore.Settings.self, from: Data(legacy.utf8))
+        #expect(decoded.launchAtLogin == false)
+        #expect(decoded.autoStart)
+    }
 }
 
 @Suite("LineBuffer: burst draining")
