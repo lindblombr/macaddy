@@ -10,7 +10,7 @@ CADDY_VERSION="v2.11.9"
 SECURITY_VERSION="v1.8.1"
 # Coraza WAF (OWASP CRS-compatible). v2.6.1 is the latest stable release and
 # tracks the caddy 2.11 line (go.mod pins caddy/v2 v2.11.4).
-CORAZA_VERSION="v2.6.1"
+CORAZA_VERSION="v2.7.0"
 # cloudflare: pinned to the commit that adds cfut_/cfat_ token support
 # (newCloudflareTokenRegexp). v0.2.4 (last tag) only matches legacy 35-50
 # char tokens and rejects modern user/account API tokens. Tracked upstream;
