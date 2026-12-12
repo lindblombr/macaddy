@@ -78,11 +78,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.resumeBackgroundLoopsIfNeeded()
             model.refreshLoginItemState()
         }
+        // Issue #15: menu bar status item. Created here (not in a SwiftUI
+        // scene) so it exists even when no window is rendered — the primary
+        // interaction point for a login-item launch.
+        MenuBarController.shared.attach(to: model)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Best-effort graceful stop; the sigaction handlers are the guarantee
-        // for signals, and this path covers Cmd-Q / normal termination.
+        // Issue #15: the menu bar's Quit routes through here too, so the
+        // proxy-reap path below covers "shut off everything" from both the
+        // Dock and the menu bar. Best-effort graceful stop; the sigaction
+        // handlers are the guarantee for signals, and this path covers
+        // Cmd-Q / normal termination.
         if let model = Self.sharedModel {
             let runtime = model.runtimeForShutdown
             Task {

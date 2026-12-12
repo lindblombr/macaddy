@@ -83,6 +83,12 @@ final class GatewayAppModel {
 
     private var ddnsTask: Task<Void, Never>?
 
+    /// Issue #15: the last public IP the DDNS coordinator resolved, for the
+    /// menu bar's "external IP" readout. Updated on every poll that yields an
+    /// IP (updated/unchanged); nil when DDNS is off, unresolvable, or hasn't
+    /// polled yet.
+    private(set) var lastDDNSIP: String?
+
     /// Start/refresh the DDNS poll loop from the current model. Called on
     /// apply and at launch. Stops when DDNS is disabled or unconfigured.
     func refreshDDNS() {
@@ -104,6 +110,16 @@ final class GatewayAppModel {
     }
 
     private func recordDDNSEvent(_ outcome: DDNSCoordinator.Outcome, hostname: String) async {
+        // Track the resolved IP for the menu bar (issue #15) regardless of
+        // whether the record changed — the menu shows the CURRENT public IP.
+        switch outcome {
+        case .updated(_, let to):
+            lastDDNSIP = to
+        case .unchanged(let ip):
+            lastDDNSIP = ip
+        case .ipUnresolvable, .error:
+            break // keep the last known IP; don't clear on a transient miss
+        }
         switch outcome {
         case .updated(let from, let to):
             await activity.record(category: .dns, severity: .info,
