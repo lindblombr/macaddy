@@ -34,9 +34,16 @@ private func gatewaySignalHandler(_ sig: Int32) {
 struct MacaddyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    /// The single model instance, owned by the App and shared with both the
+    /// AppDelegate (launch-time auto-start, issue #13) and ContentView (UI).
+    /// Hoisting it here means a login-item launch that never renders a window
+    /// still has a model to start the proxy with — and there is exactly ONE
+    /// model, so there is no double-start race.
+    @State private var model = GatewayAppModel()
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(model: model)
         }
     }
 }
@@ -57,6 +64,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installSignalHandlers()
+        // Issue #13: start the proxy + background loops at APP LAUNCH, not
+        // window render. A login-item launch that never brings a window to
+        // the front (or a headless session) still brings the gateway up.
+        // The model is the single instance owned by MacaddyApp; ContentView
+        // publishes it here when it appears, but we cannot rely on that for
+        // a headless launch — so fall back to constructing one (the App's
+        // @State model is the same object once ContentView renders).
+        let model = Self.sharedModel ?? GatewayAppModel()
+        Self.sharedModel = model
+        Task { @MainActor in
+            await model.autoStartIfNeeded()
+            model.resumeBackgroundLoopsIfNeeded()
+            model.refreshLoginItemState()
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

@@ -114,8 +114,11 @@ struct M2RenderTests {
         let firstHandle = routes[0]["handle"] as! [[String: Any]]
         #expect(firstHandle[0]["handler"] as? String == "static_response")
         #expect(firstHandle[0]["status_code"] as? Int == 403)
+        // Issue #6: remote_ip joins the SAME matcher set as host/path (AND),
+        // not a separate object (which Caddy would OR).
         let firstMatch = routes[0]["match"] as! [[String: Any]]
-        #expect(firstMatch[1]["remote_ip"] as? [String: Any] != nil)
+        #expect(firstMatch.count == 1)
+        #expect(firstMatch[0]["remote_ip"] as? [String: Any] != nil)
     }
 
     @Test("invalid CIDR throws")

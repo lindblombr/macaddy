@@ -366,6 +366,42 @@ struct K8sRouteModelTests {
         let engine = ConfigEngine(binaryURL: URL(fileURLWithPath: "/usr/bin/true"))
         _ = try engine.render(config, adminPort: 19090)
     }
+
+    @Test("Render: 503 placeholder passes caddy validate against the real binary (issue #10)")
+    func placeholderValidatesAgainstRealBinary() async throws {
+        // The placeholder once carried `status_text`, a field static_response
+        // does not have in Caddy 2.11.9. `caddy validate` then rejected the
+        // WHOLE config, so every apply carrying an unresolved k8s route failed
+        // and never landed (the route kept a possibly-dead dial). Render shape
+        // checks cannot catch schema drift — only the real validator can.
+        // Skipped when no runtime binary is present (CI without the build).
+        let candidates = [
+            "~/Library/Application Support/mac-gateway/runtime/caddy",
+            ".build/runtime/caddy",
+        ]
+        let fm = FileManager.default
+        var binary: String?
+        for c in candidates {
+            let expanded = (c as NSString).expandingTildeInPath
+            if fm.fileExists(atPath: expanded) { binary = expanded; break }
+        }
+        guard let binary else {
+            // No binary on this machine — nothing to validate against.
+            return
+        }
+        var route = Route(pathPrefix: "/*", upstreams: [])
+        route.k8sBackend = K8sBackend(kubeconfigPath: "~/.kube/config",
+                                      context: "kiac-dev",
+                                      namespace: "default",
+                                      name: "lab4t-web")
+        let config = GatewayConfig(listeners: [
+            Listener(port: 8080, vhosts: [VHost(hosts: ["lab4t.xyz"], routes: [route])])
+        ])
+        let engine = ConfigEngine(binaryURL: URL(fileURLWithPath: binary))
+        let data = try engine.render(config, adminPort: 19090)
+        let outcome = try await engine.validate(data)
+        #expect(outcome.valid, "placeholder config must validate: \(outcome.errors)")
+    }
 }
 
 

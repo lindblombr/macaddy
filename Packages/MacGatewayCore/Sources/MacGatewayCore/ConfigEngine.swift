@@ -71,6 +71,50 @@ public struct ConfigEngine: Sendable {
                 continue
             }
 
+            // Issue #5: the portal routes below are emitted ONCE per listener
+            // and would otherwise match on PATH ONLY — host-agnostic. That made
+            // them capture the portal namespaces (/login*, /oauth2/*, /assets/*,
+            // /favicon*, /logout) on EVERY vhost of the listener, including
+            // vhosts whose routes explicitly opted out of auth (RouteAuth.none):
+            // registry.lab4t.xyz's /login 302'd to the Google portal and its
+            // /assets/* was swallowed instead of proxied (user-reported
+            // 2026-12-08).
+            //
+            // Scoping rule: a vhost "opts out of the portal" when ALL of its
+            // routes are RouteAuth.none. Opted-out hosts are excluded from the
+            // portal's host set. Safety valve: if EVERY vhost opted out (the
+            // pre-gating setup state — auth configured, no routes gated yet),
+            // the portal stays host-agnostic exactly as before, so the login
+            // page never disappears mid-setup. Mixed listeners scope correctly:
+            // public vhosts keep their own paths, auth vhosts keep the portal.
+            var portalOptOutHosts: [String] = []
+            for vhost in listener.vhosts {
+                let allOptedOut = !vhost.routes.isEmpty
+                    && vhost.routes.allSatisfy { $0.auth == RouteAuth.none }
+                guard allOptedOut else { continue }
+                for h in vhost.hosts where !portalOptOutHosts.contains(h) {
+                    portalOptOutHosts.append(h)
+                }
+            }
+            // The portal's host set: every known host minus the opted-out ones.
+            // Emit/scope decision:
+            //  - no hosts declared anywhere (catch-all vhosts): cannot scope →
+            //    host-agnostic portal (pre-#5 shape).
+            //  - every host opted out: the portal would ONLY capture public
+            //    vhosts (the reported bug) → emit no portal routes at all.
+            //    Nothing is gated, so nothing needs logging into; the portal
+            //    reappears automatically as soon as a route is gated.
+            //  - mixed: scope to the non-opted-out hosts.
+            //  - nothing opted out: host-agnostic == scoping to everything.
+            var allHosts: [String] = []
+            for vhost in listener.vhosts {
+                for h in vhost.hosts where !allHosts.contains(h) { allHosts.append(h) }
+            }
+            let portalHosts = allHosts.filter { !portalOptOutHosts.contains($0) }
+            let portalEmit = allHosts.isEmpty || !portalHosts.isEmpty
+            let portalScopeHosts: [String]? =
+                (allHosts.isEmpty || portalHosts.count == allHosts.count) ? nil : portalHosts
+
             for vhost in listener.vhosts {
                 for route in vhost.routes {
                     // M8: a route declaring a k8s back-end is allowed to have
@@ -171,8 +215,18 @@ public struct ConfigEngine: Sendable {
             // unstyled/broken (user-reported 2026-12-06). On path-specific
             // vhosts (lab4t.xyz) this was masked because /assets/* fell through
             // to no match and was served unauthenticated.
-            if let auth = config.auth, auth.isEnabled {
+            if let auth = config.auth, auth.isEnabled, portalEmit {
                 let loginPath = auth.policy.authURLPath.isEmpty ? "/login" : auth.policy.authURLPath
+                // Issue #5: scope the portal namespaces to the non-opted-out
+                // hosts. host+path live in ONE matcher set (issue #6: separate
+                // objects would OR). `portalScopeHosts == nil` means host-
+                // agnostic (catch-all vhosts, or nothing opted out) — the
+                // pre-#5 shape, where scoping is impossible or a no-op.
+                func portalMatcher(_ paths: [String]) -> [String: Any] {
+                    var m: [String: Any] = ["path": paths]
+                    if let hosts = portalScopeHosts { m["host"] = hosts }
+                    return m
+                }
                 // Single-provider auto-redirect: caddy-security always renders
                 // a provider chooser (its auto_redirect_url UI field is defined
                 // but never consumed — probe-verified 2026-12-06). When the
@@ -184,7 +238,7 @@ public struct ConfigEngine: Sendable {
                 let singleProviderRealm: String? =
                     auth.providers.count == 1 ? (auth.providers[0].realm ?? auth.providers[0].name) : nil
                 let portalRoute: [String: Any] = [
-                    "match": [["path": ["\(loginPath)*", "/oauth2/*", "/assets/*", "/favicon*", "/logout"]]],
+                    "match": [portalMatcher(["\(loginPath)*", "/oauth2/*", "/assets/*", "/favicon*", "/logout"])],
                     "handle": [[
                         "handler": "subroute",
                         "routes": [[
@@ -199,7 +253,7 @@ public struct ConfigEngine: Sendable {
                 routes.insert(portalRoute, at: 0)
                 if let realm = singleProviderRealm, !realm.isEmpty {
                     let loginRedirectRoute: [String: Any] = [
-                        "match": [["path": ["\(loginPath)", "\(loginPath)/*"]]],
+                        "match": [portalMatcher(["\(loginPath)", "\(loginPath)/*"])],
                         "handle": [[
                             "handler": "subroute",
                             "routes": [[
@@ -576,14 +630,22 @@ public struct ConfigEngine: Sendable {
 
     /// Render one model route → 1 or 2 Caddy route entries.
     static func renderRoute(_ route: Route, vhostHosts: [String]) throws -> [[String: Any]] {
-        // Base matchers: host + path.
-        var matchers: [[String: Any]] = []
+        // Base matchers: host + path in ONE matcher set. Caddy ORs the objects
+        // in a route's `match` array and ANDs the keys WITHIN a single object
+        // (docs: "Each matcher set is OR'ed, but matchers within a set are
+        // AND'ed together"). Emitting host and path as two separate objects —
+        // the old shape — therefore meant `host OR path`: since `path: /*`
+        // matches everything, the FIRST vhost route on a listener matched ALL
+        // hosts and every later vhost was unreachable (issue #6, registry.lab4t
+        // 404). A single set ANDs them correctly.
+        var set: [String: Any] = [:]
         if !vhostHosts.isEmpty {
-            matchers.append(["host": vhostHosts])
+            set["host"] = vhostHosts
         }
         if !route.pathPrefix.isEmpty {
-            matchers.append(["path": [route.pathPrefix]])
+            set["path"] = [route.pathPrefix]
         }
+        var matchers: [[String: Any]] = set.isEmpty ? [] : [set]
 
         // M8 (SPEC VH-10): a k8s-declared route with no resolved upstreams
         // renders a temporary 503 — the watcher will re-resolve and re-render
@@ -592,18 +654,25 @@ public struct ConfigEngine: Sendable {
         if route.k8sBackend != nil, route.upstreams.isEmpty {
             let ns = route.k8sBackend?.namespace ?? "?"
             let name = route.k8sBackend?.name ?? "?"
+            // NOTE: static_response has NO status_text field in Caddy 2.11.9
+            // (probe-verified via `caddy adapt`: only body/status_code/etc.).
+            // Emitting status_text made `caddy validate` reject the WHOLE
+            // config ("unknown field status_text"), so every apply carrying an
+            // unresolved k8s route failed validation and never landed — the
+            // route kept the old (possibly dead) dial. Issue #10.
             return [[
                 "match": matchers,
                 "handle": [[
                     "handler": "static_response",
                     "status_code": 503,
-                    "status_text": "k8s backend resolving",
                     "body": "503: k8s back-end \(ns)/\(name) has not resolved yet; the gateway will retry automatically.",
                 ]],
             ]]
         }
 
-        // IP filter: deny → earlier sibling route returning 403; allow → extra matcher.
+        // IP filter: deny → earlier sibling route returning 403; allow → the
+        // main route also restricted to the listed ranges. The remote_ip key
+        // joins the SAME matcher set (AND), never a new object (which would OR).
         if let filter = route.ipFilter, !filter.isEmpty {
             for cidr in filter.cidrs {
                 guard isValidCIDR(cidr) else {
@@ -612,14 +681,20 @@ public struct ConfigEngine: Sendable {
             }
             if filter.mode == .deny {
                 // Deny route first so it wins; main route unchanged.
+                var denySet = set
+                denySet["remote_ip"] = ["ranges": filter.cidrs]
                 let deny: [String: Any] = [
-                    "match": matchers + [["remote_ip": ["ranges": filter.cidrs]]],
+                    "match": [denySet],
                     "handle": [["handler": "static_response", "status_code": 403, "body": "forbidden"]],
                 ]
                 return [deny] + [mainRoute(route, matchers: matchers)]
             }
-            // Allow mode: main route only matches the listed ranges.
-            matchers.append(["remote_ip": ["ranges": filter.cidrs]])
+            // Allow mode: main route only matches the listed ranges (AND).
+            if !matchers.isEmpty {
+                matchers[0]["remote_ip"] = ["ranges": filter.cidrs]
+            } else {
+                matchers = [["remote_ip": ["ranges": filter.cidrs]]]
+            }
         }
 
         return [mainRoute(route, matchers: matchers)]
