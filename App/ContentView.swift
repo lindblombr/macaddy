@@ -54,48 +54,8 @@ struct ContentView: View {
             // These calls remain as harmless idempotent nudges.
             Task { await model.autoStartIfNeeded() }
             model.resumeBackgroundLoopsIfNeeded()
-            // Issue #15: if the menu bar asked for a specific panel (window
-            // was opened from the status item), select it.
-            if let requested = WindowRouter.shared.consumePendingPanel(),
-               let mapped = Self.panel(for: requested) {
-                panel = mapped
-            }
-        }
-        // Issue #15: observe the menu-bar panel handoff CONTINUOUSLY, not just
-        // on appear. onAppear fires once; if the window is already open and the
-        // user picks a different panel from the menu bar, there is no new
-        // onAppear to pick up the request. A polling onChange on the router's
-        // pending token switches the panel live. (The token bumps on every
-        // WindowRouter.show(panel:) call, so this fires exactly when the menu
-        // bar requests a panel.)
-        .onChange(of: WindowRouter.shared.pendingToken) { _, token in
-            guard token > 0,
-                  let requested = WindowRouter.shared.consumePendingPanel(),
-                  let mapped = Self.panel(for: requested) else { return }
-            panel = mapped
         }
     }
 
     enum Panel: Hashable { case overview, listeners, tls, ddns, auth, activity, metrics, doctor, history, config, requests, logs }
-
-    /// Issue #15: map the AppKit-side PanelID (used by the menu bar) onto the
-    /// SwiftUI Panel. Returns nil for an unknown id. Named `panel(for:)` (not
-    /// `init?(id:)`) so it does not collide with the memberwise init that
-    /// MacaddyApp uses to inject the model.
-    static func panel(for id: PanelID) -> Panel? {
-        switch id {
-        case .overview:  return .overview
-        case .listeners: return .listeners
-        case .tls:       return .tls
-        case .ddns:      return .ddns
-        case .auth:      return .auth
-        case .activity:  return .activity
-        case .metrics:   return .metrics
-        case .doctor:    return .doctor
-        case .history:   return .history
-        case .config:    return .config
-        case .requests:  return .requests
-        case .logs:      return .logs
-        }
-    }
 }

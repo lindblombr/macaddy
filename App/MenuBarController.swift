@@ -1,5 +1,6 @@
 import AppKit
 import MacGatewayCore
+import os.log
 
 /// Issue #15: menu bar (NSStatusItem) control surface for Macaddy.
 ///
@@ -27,6 +28,11 @@ final class MenuBarController: NSObject {
     /// callback, and the @objc actions, all main-thread. Swift 6 can't prove
     /// that for a plain NSObject singleton, so we assert it.
     nonisolated(unsafe) static let shared = MenuBarController()
+
+    /// Issue #15 nav debugging: every menu click / handoff step logs here so a
+    /// user-reported failure can be traced with `log show --predicate 'category
+    /// == "nav"'` instead of guesswork.
+    static let log = OSLog(subsystem: "com.macaddy.app", category: "nav")
 
     private var statusItem: NSStatusItem?
     /// Weak, and only ever read/written from the main actor (attach is called
@@ -123,18 +129,15 @@ extension MenuBarController: NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // --- Navigation: every sidebar panel ---
-        for panel in Self.panels {
-            let item = NSMenuItem(title: panel.title,
-                                  action: #selector(MenuBarController.navigate(_:)), keyEquivalent: "")
-            item.target = MenuBarController.shared
-            // representedObject must be an ObjC-bridgable type for the
-            // as? String cast in navigate() to succeed — store the RAW VALUE,
-            // not the enum (storing the enum made every cast fail silently,
-            // so menu clicks did nothing; user-reported 2026-12-12).
-            item.representedObject = panel.id.rawValue
-            menu.addItem(item)
-        }
+        // --- Show Macaddy (single, simple window opener) ---
+        // Replaced the 12 per-panel nav items (user request 2026-12-12:
+        // "keep this simple"). One item that brings the main window up in
+        // every state: closed (creates it), minimized (deminiaturizes),
+        // hidden, or behind other windows.
+        let show = NSMenuItem(title: "Show Macaddy",
+                              action: #selector(MenuBarController.showWindow), keyEquivalent: "")
+        show.target = MenuBarController.shared
+        menu.addItem(show)
 
         menu.addItem(.separator())
 
@@ -147,10 +150,9 @@ extension MenuBarController: NSMenuDelegate {
 
     // MARK: - Actions
 
-    @objc private func navigate(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let panel = PanelID(rawValue: raw) else { return }
-        Task { @MainActor in WindowRouter.shared.show(panel: panel) }
+    @objc private func showWindow() {
+        os_log("Show Macaddy clicked", log: Self.log, type: .info)
+        Task { @MainActor in WindowRouter.shared.show(panel: nil) }
     }
 
     @objc private func quitApp() {
@@ -161,27 +163,6 @@ extension MenuBarController: NSMenuDelegate {
     }
 
     // MARK: - Formatting helpers
-
-    private struct Panel {
-        let title: String
-        let id: PanelID
-    }
-
-    /// The 12 sidebar panels, in sidebar order.
-    private static let panels: [Panel] = [
-        .init(title: "Overview",          id: .overview),
-        .init(title: "Listeners & Routes", id: .listeners),
-        .init(title: "TLS",               id: .tls),
-        .init(title: "DDNS",              id: .ddns),
-        .init(title: "Authentication",    id: .auth),
-        .init(title: "Activity",          id: .activity),
-        .init(title: "Metrics",           id: .metrics),
-        .init(title: "Doctor",            id: .doctor),
-        .init(title: "History",           id: .history),
-        .init(title: "Config",            id: .config),
-        .init(title: "Requests",          id: .requests),
-        .init(title: "Logs",              id: .logs),
-    ]
 
     static func stateText(_ state: ProxyRuntime.State) -> String {
         switch state {

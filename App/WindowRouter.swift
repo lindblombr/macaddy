@@ -1,64 +1,73 @@
 import AppKit
+import os.log
 
-/// Issue #15: the panel identifiers used by the menu bar's navigation items.
-/// Mirrors ContentView.Panel but is a plain enum so AppKit code (MenuBar-
-/// Controller) and SwiftUI (ContentView) can share it without a dependency
-/// cycle. ContentView maps these to its own Panel on navigation.
+/// Issue #15: panel identifiers. Retained from the (removed) per-panel menu
+/// navigation for API compatibility; the menu bar now has a single
+/// "Show Macaddy" item (user request 2026-12-12: "keep this simple").
 enum PanelID: String, CaseIterable, Sendable {
     case overview, listeners, tls, ddns, auth, activity
     case metrics, doctor, history, config, requests, logs
 }
 
-/// Issue #15: routes a "show this panel" request from the menu bar (or any
-/// AppKit context) to the SwiftUI window. When no window is open (login-item
-/// launch, #13), it opens one and selects the panel; when a window exists it
-/// brings it to the front and switches panels.
+/// Issue #15: routes a "show the window" request from the menu bar (or any
+/// AppKit context) to the SwiftUI window.
 ///
-/// Implemented via NSApp's activation + a pending-panel handoff that
-/// ContentView observes. Keeping the handoff here (not in the model) keeps
-/// the model UI-free.
+/// Simplified 2026-12-12 per user request: the per-panel navigation items
+/// were removed — this now just brings the main window up, in every state:
+/// - window exists + visible      -> activate + bring to front
+/// - window exists + miniaturized -> deminiaturize + front
+/// - window exists + hidden       -> unhide + front
+/// - no window at all             -> SwiftUI's newWindowForTab: (File > New
+///   Window command)
+///
+/// Every step logs to os_log (subsystem com.macaddy.app, category nav).
+/// NOTE: `log show` skips .info by default — use `log show --info` to see
+/// these (the earlier "no events" report may simply have been the missing
+/// --info flag).
 @MainActor
-final class WindowRouter: ObservableObject {
+final class WindowRouter {
     static let shared = WindowRouter()
 
-    /// The panel the next-rendered window should select. ContentView reads
-    /// and clears this on appear. nil = "just show the window, keep current
-    /// panel".
-    private(set) var pendingPanel: PanelID?
-
-    /// Monotonic counter bumped on every show(panel:) request. ContentView
-    /// observes this via onChange so a menu-bar navigation switches the panel
-    /// EVEN WHEN the window is already open (onAppear only fires once). 0 =
-    /// no request pending.
-    @Published private(set) var pendingToken: Int = 0
+    private static let log = OSLog(subsystem: "com.macaddy.app", category: "nav")
 
     private init() {}
 
-    /// Show the main window, optionally selecting a panel.
+    /// Show the main window. `panel` is retained in the signature for source
+    /// compatibility but currently unused (per-panel navigation removed).
     func show(panel: PanelID? = nil) {
-        pendingPanel = panel
-        pendingToken += 1
+        os_log("show(panel: %{public}@)", log: Self.log, type: .info,
+               panel?.rawValue ?? "nil")
+
+        // App-level: activate + unhide so the app's windows can come forward.
         NSApp.activate(ignoringOtherApps: true)
         NSApp.unhide(nil)
-        // A WindowGroup app with NO live window needs an explicit "create a
-        // window" action — activation alone does not create one. The supported
-        // path is SwiftUI's `newWindowForTab:` (wired to File > New Window,
-        // added in MacaddyApp .commands). The old code checked
-        // `NSApp.responds(to:)` first, which is false for a responder-chain
-        // action like this, so it silently did nothing (user-reported
-        // 2026-12-12: menu items didn't re-open the window). sendAction walks
-        // the responder chain and reaches the WindowGroup's handler.
-        let hasVisible = NSApp.windows.contains { $0.isVisible && $0.canBecomeMain }
-        if !hasVisible {
-            NSApp.sendAction(Selector(("newWindowForTab:")), to: nil, from: nil)
-        }
-    }
 
-    /// ContentView calls this on appear (and on every pendingToken change) to
-    /// pick up a pending panel request. Resets the token to 0 so the NEXT
-    /// request for the same panel still fires onChange.
-    func consumePendingPanel() -> PanelID? {
-        defer { pendingPanel = nil; pendingToken = 0 }
-        return pendingPanel
+        // Real content windows are titled; panels and the borderless
+        // status-item window are not.
+        let contentWindows = NSApp.windows.filter { $0.styleMask.contains(.titled) }
+        let states = contentWindows.map { win -> String in
+            [win.isVisible ? "visible" : "hidden",
+             win.isMiniaturized ? "minimized" : "demini",
+             String(describing: type(of: win))]
+            .joined(separator: "/")
+        }.joined(separator: " | ")
+        os_log("windows: total=%{public}d content=%{public}d [%{public}s]",
+               log: Self.log, type: .info,
+               NSApp.windows.count, contentWindows.count, states)
+
+        if contentWindows.isEmpty {
+            // No window exists (closed, or headless login launch). The
+            // supported creation path for a WindowGroup app is the standard
+            // File > New Window action; .commands in MacaddyApp wires it.
+            let sent = NSApp.sendAction(Selector(("newWindowForTab:")), to: nil, from: nil)
+            os_log("no content window — sendAction(newWindowForTab:) handled=%{public}d",
+                   log: Self.log, type: .info, sent ? 1 : 0)
+        } else {
+            for win in contentWindows {
+                if win.isMiniaturized { win.deminiaturize(nil) }
+                if !win.isVisible { win.orderFrontRegardless() }
+                win.makeKeyAndOrderFront(nil)
+            }
+        }
     }
 }
