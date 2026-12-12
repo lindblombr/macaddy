@@ -34,16 +34,38 @@ private func gatewaySignalHandler(_ sig: Int32) {
 struct MacaddyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
-    /// The single model instance, owned by the App and shared with both the
-    /// AppDelegate (launch-time auto-start, issue #13) and ContentView (UI).
-    /// Hoisting it here means a login-item launch that never renders a window
-    /// still has a model to start the proxy with — and there is exactly ONE
-    /// model, so there is no double-start race.
-    @State private var model = GatewayAppModel()
+    /// The single model instance for the whole app lifetime, created ONCE as
+    /// a static so there is exactly one — shared by the AppDelegate (launch-
+    /// time auto-start, issue #13), ContentView (UI), and the menu bar (#15).
+    ///
+    /// Why a static and not @State: applicationDidFinishLaunching runs BEFORE
+    /// the SwiftUI window renders, so a @State-owned model is not reachable
+    /// from the delegate yet. Constructing one there produced a SECOND model
+    /// (the delegate's throwaway started Caddy; ContentView's @State model was
+    /// a different object the UI showed) — two models meant the proxy state and
+    /// the UI diverged and auto-start appeared not to fire. One static instance
+    /// removes the divergence entirely.
+    static let sharedModel = GatewayAppModel()
 
     var body: some Scene {
-        WindowGroup {
-            ContentView(model: model)
+        // id: lets WindowRouter open the window programmatically via
+        // SwiftUI's openWindow action (captured in ContentView.onAppear) —
+        // sendAction(newWindowForTab:) has no handler when no window exists,
+        // which is why "Show Macaddy" failed for a CLOSED window (the
+        // minimized path worked because it only needs AppKit window calls).
+        WindowGroup(id: "main") {
+            ContentView(model: Self.sharedModel)
+        }
+        // Issue #15: a standard File > New Window command, routed through
+        // WindowRouter so it uses the same open/deminiaturize/front logic as
+        // the menu bar's "Show Macaddy".
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Window") {
+                    WindowRouter.shared.show()
+                }
+                .keyboardShortcut("n", modifiers: .command)
+            }
         }
     }
 }
@@ -67,22 +89,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Issue #13: start the proxy + background loops at APP LAUNCH, not
         // window render. A login-item launch that never brings a window to
         // the front (or a headless session) still brings the gateway up.
-        // The model is the single instance owned by MacaddyApp; ContentView
-        // publishes it here when it appears, but we cannot rely on that for
-        // a headless launch — so fall back to constructing one (the App's
-        // @State model is the same object once ContentView renders).
-        let model = Self.sharedModel ?? GatewayAppModel()
+        //
+        // Use the App's single static model — NOT a freshly constructed one.
+        // Constructing a second model here (the old fallback) gave the app two
+        // GatewayAppModel instances: this one started Caddy while ContentView's
+        // was a different object the UI showed, so proxy state and UI diverged
+        // and auto-start looked dead. One instance, shared everywhere.
+        let model = MacaddyApp.sharedModel
         Self.sharedModel = model
         Task { @MainActor in
             await model.autoStartIfNeeded()
             model.resumeBackgroundLoopsIfNeeded()
             model.refreshLoginItemState()
         }
+        // Issue #15: menu bar status item. Created here (not in a SwiftUI
+        // scene) so it exists even when no window is rendered — the primary
+        // interaction point for a login-item launch.
+        MenuBarController.shared.attach(to: model)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Best-effort graceful stop; the sigaction handlers are the guarantee
-        // for signals, and this path covers Cmd-Q / normal termination.
+        // Issue #15: the menu bar's Quit routes through here too, so the
+        // proxy-reap path below covers "shut off everything" from both the
+        // Dock and the menu bar. Best-effort graceful stop; the sigaction
+        // handlers are the guarantee for signals, and this path covers
+        // Cmd-Q / normal termination.
         if let model = Self.sharedModel {
             let runtime = model.runtimeForShutdown
             Task {

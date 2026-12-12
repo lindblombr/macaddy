@@ -9,6 +9,10 @@ import MacGatewayCore
 struct ContentView: View {
     @Bindable var model: GatewayAppModel
     @State private var panel: Panel? = .overview
+    // Issue #15: capture SwiftUI's openWindow action so WindowRouter can
+    // create the window when it is closed (sendAction's newWindowForTab:
+    // has no handler in that state — the closed-window failure).
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         NavigationSplitView {
@@ -48,6 +52,9 @@ struct ContentView: View {
             // Publish for the AppDelegate's signal-time child reaping
             // (orphan bug fix, 2026-12-05).
             AppDelegate.sharedModel = model
+            // Capture the openWindow action for WindowRouter's closed-window
+            // path (idempotent; re-captured on every appear).
+            WindowRouter.openWindow = { id in openWindow(id: id) }
             // Issue #13: proxy auto-start + background loops now run from
             // AppDelegate.applicationDidFinishLaunching (app launch), so a
             // login-item launch with no rendered window still starts them.
