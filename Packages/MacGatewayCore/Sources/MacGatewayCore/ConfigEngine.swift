@@ -759,6 +759,14 @@ public struct ConfigEngine: Sendable {
         if let policy = route.loadBalancingPolicy {
             proxy["load_balancing"] = ["selection_policy": ["policy": policy.rawValue]]
         }
+        // Issue #19: load-balancing retry tuning merges into the same block.
+        if let r = route.lbRetries, !r.isEmpty {
+            var lb = (proxy["load_balancing"] as? [String: Any]) ?? [:]
+            if let n = r.retries { lb["retries"] = n }
+            if let s = r.tryDurationSeconds { lb["try_duration"] = s * 1_000_000_000 }
+            if let ms = r.tryIntervalMillis { lb["try_interval"] = ms * 1_000_000 }
+            proxy["load_balancing"] = lb
+        }
         if let hc = route.healthCheck, !hc.isEmpty {
             var checks: [String: Any] = [:]
             if hc.activeEnabled {
@@ -774,11 +782,58 @@ public struct ConfigEngine: Sendable {
             }
             proxy["health_checks"] = checks
         }
+        // Issue #19: advanced proxy options (collapsible "Advanced" UI).
+        // Durations render to Caddy's canonical nanosecond integers (probe-
+        // verified 2026-12-13: `caddy adapt` emits ns; strings like "1h" also
+        // validate but are not canonical).
+        if let fi = route.flushInterval { proxy["flush_interval"] = fi }
+        if let st = route.streamTimeoutSeconds { proxy["stream_timeout"] = st * 1_000_000_000 }
+        if let t = route.proxyTransport, !t.isEmpty {
+            var transport: [String: Any] = ["protocol": "http"]
+            if let v = t.dialTimeoutSeconds { transport["dial_timeout"] = v * 1_000_000_000 }
+            if let v = t.readTimeoutSeconds { transport["read_timeout"] = v * 1_000_000_000 }
+            if let v = t.writeTimeoutSeconds { transport["write_timeout"] = v * 1_000_000_000 }
+            if let v = t.responseHeaderTimeoutSeconds { transport["response_header_timeout"] = v * 1_000_000_000 }
+            if let v = t.expectContinueTimeoutSeconds { transport["expect_continue_timeout"] = v * 1_000_000_000 }
+            if let tls = t.tls {
+                var tlsDict: [String: Any] = [:]
+                if let v = tls.insecureSkipVerify { tlsDict["insecure_skip_verify"] = v }
+                if let v = tls.serverName { tlsDict["server_name"] = v }
+                if !tlsDict.isEmpty { transport["tls"] = tlsDict }
+            }
+            proxy["transport"] = transport
+        }
+        if let h = route.proxyHeaders, !h.isEmpty {
+            var headersDict: [String: Any] = [:]
+            if let req = h.request, !req.isEmpty {
+                var d: [String: Any] = [:]
+                if let set = req.set, !set.isEmpty { d["set"] = set }
+                if let del = req.delete, !del.isEmpty { d["delete"] = del }
+                headersDict["request"] = d
+            }
+            if let res = h.response, !res.isEmpty {
+                var d: [String: Any] = [:]
+                if let set = res.set, !set.isEmpty { d["set"] = set }
+                if let del = res.delete, !del.isEmpty { d["delete"] = del }
+                headersDict["response"] = d
+            }
+            proxy["headers"] = headersDict
+        }
+        if let m = route.proxyMethod, !m.isEmpty {
+            proxy["rewrite"] = ["method": m]
+        }
+        if let tp = route.trustedProxies, !tp.isEmpty {
+            proxy["trusted_proxies"] = tp
+        }
         handlers.append(proxy)
 
         var entry: [String: Any] = ["handle": handlers]
         if !matchers.isEmpty {
             entry["match"] = matchers
+        }
+        // Issue #19: route-level terminal flag (default off).
+        if route.terminal == true {
+            entry["terminal"] = true
         }
         return entry
     }

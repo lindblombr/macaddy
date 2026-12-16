@@ -209,6 +209,26 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     /// When set, `upstreams` holds the watcher-resolved dial addresses.
     public var k8sBackend: K8sBackend?
 
+    // MARK: Issue #19 — advanced reverse-proxy options (collapsible "Advanced" UI).
+    // All optional → M1/M2-era persisted JSON decodes unchanged.
+
+    /// reverse_proxy flush_interval. -1 = streaming (disable buffering); nil = Caddy default.
+    public var flushInterval: Int?
+    /// reverse_proxy stream_timeout, seconds. Nil = Caddy default.
+    public var streamTimeoutSeconds: Int?
+    /// reverse_proxy transport (http) timeouts + TLS-upstream options.
+    public var proxyTransport: ProxyTransport?
+    /// reverse_proxy request/response header manipulation.
+    public var proxyHeaders: ProxyHeaderConfig?
+    /// reverse_proxy method override (e.g. "GET"). Nil = pass through.
+    public var proxyMethod: String?
+    /// reverse_proxy trusted_proxies (CIDR list). Nil = default.
+    public var trustedProxies: [String]?
+    /// reverse_proxy load_balancing retries / try_duration / try_interval.
+    public var lbRetries: ProxyLBRetries?
+    /// Route-level terminal flag. Nil/false = default (route not terminal).
+    public var terminal: Bool?
+
     public init(id: UUID = UUID(), pathPrefix: String = "/*", upstreams: [Upstream] = []) {
         self.id = id
         self.pathPrefix = pathPrefix
@@ -216,7 +236,8 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression, auth, waf, k8sBackend
+        case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression, auth, waf, k8sBackend,
+             flushInterval, streamTimeoutSeconds, proxyTransport, proxyHeaders, proxyMethod, trustedProxies, lbRetries, terminal
     }
 
     public init(from decoder: Decoder) throws {
@@ -233,6 +254,14 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         auth = try c.decodeIfPresent(RouteAuth.self, forKey: .auth)
         waf = try c.decodeIfPresent(WAFConfig.self, forKey: .waf)
         k8sBackend = try c.decodeIfPresent(K8sBackend.self, forKey: .k8sBackend)
+        flushInterval = try c.decodeIfPresent(Int.self, forKey: .flushInterval)
+        streamTimeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .streamTimeoutSeconds)
+        proxyTransport = try c.decodeIfPresent(ProxyTransport.self, forKey: .proxyTransport)
+        proxyHeaders = try c.decodeIfPresent(ProxyHeaderConfig.self, forKey: .proxyHeaders)
+        proxyMethod = try c.decodeIfPresent(String.self, forKey: .proxyMethod)
+        trustedProxies = try c.decodeIfPresent([String].self, forKey: .trustedProxies)
+        lbRetries = try c.decodeIfPresent(ProxyLBRetries.self, forKey: .lbRetries)
+        terminal = try c.decodeIfPresent(Bool.self, forKey: .terminal)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -249,6 +278,14 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(auth, forKey: .auth)
         try c.encodeIfPresent(waf, forKey: .waf)
         try c.encodeIfPresent(k8sBackend, forKey: .k8sBackend)
+        try c.encodeIfPresent(flushInterval, forKey: .flushInterval)
+        try c.encodeIfPresent(streamTimeoutSeconds, forKey: .streamTimeoutSeconds)
+        try c.encodeIfPresent(proxyTransport, forKey: .proxyTransport)
+        try c.encodeIfPresent(proxyHeaders, forKey: .proxyHeaders)
+        try c.encodeIfPresent(proxyMethod, forKey: .proxyMethod)
+        try c.encodeIfPresent(trustedProxies, forKey: .trustedProxies)
+        try c.encodeIfPresent(lbRetries, forKey: .lbRetries)
+        try c.encodeIfPresent(terminal, forKey: .terminal)
     }
 }
 
@@ -307,6 +344,88 @@ public struct Upstream: Codable, Sendable, Identifiable, Equatable {
         self.id = id
         self.dial = dial
     }
+}
+
+// MARK: - Issue #19: advanced reverse-proxy options (collapsible "Advanced" UI)
+//
+// All fields are OPTIONAL on Route → M1/M2-era persisted JSON decodes unchanged
+// (absent keys decode to nil). Durations are stored in SECONDS in the model and
+// rendered to Caddy's canonical nanosecond integers by ConfigEngine (probe-
+// verified 2026-12-13 against caddy v2.11.9: `caddy adapt` emits ns ints; the
+// string form like "1h" also validates but is not canonical).
+
+/// `transport` block of reverse_proxy (http transport). Timeouts in seconds.
+public struct ProxyTransport: Codable, Sendable, Equatable {
+    /// dial/read/write/response-header/expect-continue timeouts, seconds.
+    public var dialTimeoutSeconds: Int?
+    public var readTimeoutSeconds: Int?
+    public var writeTimeoutSeconds: Int?
+    public var responseHeaderTimeoutSeconds: Int?
+    public var expectContinueTimeoutSeconds: Int?
+    /// TLS-upstream options (only meaningful for https:// upstreams).
+    public var tls: ProxyTransportTLS?
+
+    public init(dialTimeoutSeconds: Int? = nil, readTimeoutSeconds: Int? = nil,
+                writeTimeoutSeconds: Int? = nil, responseHeaderTimeoutSeconds: Int? = nil,
+                expectContinueTimeoutSeconds: Int? = nil, tls: ProxyTransportTLS? = nil) {
+        self.dialTimeoutSeconds = dialTimeoutSeconds
+        self.readTimeoutSeconds = readTimeoutSeconds
+        self.writeTimeoutSeconds = writeTimeoutSeconds
+        self.responseHeaderTimeoutSeconds = responseHeaderTimeoutSeconds
+        self.expectContinueTimeoutSeconds = expectContinueTimeoutSeconds
+        self.tls = tls
+    }
+
+    public var isEmpty: Bool {
+        dialTimeoutSeconds == nil && readTimeoutSeconds == nil && writeTimeoutSeconds == nil
+            && responseHeaderTimeoutSeconds == nil && expectContinueTimeoutSeconds == nil && tls == nil
+    }
+}
+
+public struct ProxyTransportTLS: Codable, Sendable, Equatable {
+    public var insecureSkipVerify: Bool?
+    public var serverName: String?
+    public init(insecureSkipVerify: Bool? = nil, serverName: String? = nil) {
+        self.insecureSkipVerify = insecureSkipVerify
+        self.serverName = serverName
+    }
+}
+
+/// Request/response header manipulation on the proxy (reverse_proxy `headers`).
+/// Caddy's JSON shape uses arrays of values for `set`/`delete`.
+public struct ProxyHeaderConfig: Codable, Sendable, Equatable {
+    public struct Direction: Codable, Sendable, Equatable {
+        /// field -> values to set (replaces existing).
+        public var set: [String: [String]]?
+        /// fields (or field: value) to delete.
+        public var delete: [String]?
+        public init(set: [String: [String]]? = nil, delete: [String]? = nil) {
+            self.set = set
+            self.delete = delete
+        }
+        public var isEmpty: Bool { (set?.isEmpty ?? true) && (delete?.isEmpty ?? true) }
+    }
+    public var request: Direction?
+    public var response: Direction?
+    public init(request: Direction? = nil, response: Direction? = nil) {
+        self.request = request
+        self.response = response
+    }
+    public var isEmpty: Bool { (request?.isEmpty ?? true) && (response?.isEmpty ?? true) }
+}
+
+/// Load-balancing retry tuning (reverse_proxy `load_balancing` retries/try).
+/// Extends the existing loadBalancingPolicy selection policy. Durations seconds.
+public struct ProxyLBRetries: Codable, Sendable, Equatable {
+    public var retries: Int?
+    public var tryDurationSeconds: Int?
+    public var tryIntervalMillis: Int?
+    public init(retries: Int? = nil, tryDurationSeconds: Int? = nil, tryIntervalMillis: Int? = nil) {
+        self.retries = retries
+        self.tryDurationSeconds = tryDurationSeconds
+        self.tryIntervalMillis = tryIntervalMillis
+    }
+    public var isEmpty: Bool { retries == nil && tryDurationSeconds == nil && tryIntervalMillis == nil }
 }
 
 // MARK: - M8: Kubernetes route backends (SPEC VH-10)
