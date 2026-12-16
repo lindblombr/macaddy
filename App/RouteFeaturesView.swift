@@ -33,6 +33,20 @@ struct RouteFeaturesView: View {
     @State private var wafParanoia = 1
     @State private var wafExtra = ""
     @State private var loaded = false
+
+    // Issue #19: advanced proxy options (collapsible "Advanced" section).
+    @State private var advExpanded = false
+    @State private var streaming = false          // flush_interval = -1
+    @State private var streamTimeout = ""        // seconds, empty = default
+    @State private var dialTimeout = ""
+    @State private var readTimeout = ""
+    @State private var writeTimeout = ""
+    @State private var responseHeaderTimeout = ""
+    @State private var lbRetryCount = ""
+    @State private var lbTryDuration = ""
+    @State private var trustedProxiesText = ""   // comma-separated CIDRs
+    @State private var proxyMethod = ""
+    @State private var terminalRoute = false
     // M8: backend kind + cascading k8s dropdowns.
     @State private var backendKind: BackendKind = .host
     @State private var kubePath = "~/.kube/config"
@@ -241,6 +255,47 @@ struct RouteFeaturesView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            Section {
+                DisclosureGroup(isExpanded: $advExpanded) {
+                    // --- Streaming / long-running backends (LLM/SSE) ---
+                    Toggle("Streaming (disable response buffering)", isOn: $streaming)
+                    Text("Sets flush_interval = -1. Use for servers that stream (LLM token streams, SSE, websockets-upgrade). Without it Caddy buffers the response.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    secondsField("Stream timeout (s)", text: $streamTimeout,
+                                hint: "Max time for a streaming response. Empty = Caddy default.")
+
+                    Divider()
+                    Text("Transport timeouts").font(.subheadline.bold())
+                    secondsField("Dial timeout (s)", text: $dialTimeout, hint: "Time to establish the upstream connection.")
+                    secondsField("Read timeout (s)", text: $readTimeout, hint: "e.g. 3600 for a 1h LLM stream.")
+                    secondsField("Write timeout (s)", text: $writeTimeout, hint: "")
+                    secondsField("Response-header timeout (s)", text: $responseHeaderTimeout, hint: "Time to wait for upstream response headers.")
+
+                    Divider()
+                    Text("Load-balancing retries").font(.subheadline.bold())
+                    TextField("Retry count", text: $lbRetryCount)
+                    secondsField("Try duration (s)", text: $lbTryDuration,
+                                hint: "How long to keep trying a healthy upstream before failing.")
+
+                    Divider()
+                    TextField("Trusted proxies (CIDRs, comma-sep)", text: $trustedProxiesText, axis: .vertical)
+                        .lineLimit(1...3)
+                    Text("e.g. 10.0.0.0/8, 127.0.0.1/8 — enables real-client-IP parsing from these ranges.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("Override method (e.g. GET)", text: $proxyMethod)
+                    Toggle("Terminal route (stop matching after this)", isOn: $terminalRoute)
+
+                    Button("Apply advanced settings") { commitAdvanced() }
+                        .disabled(!advancedHasChanges)
+                } label: {
+                    HStack {
+                        Text("Advanced")
+                        if advancedHasChanges {
+                            Circle().fill(.orange).frame(width: 7, height: 7)
+                        }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(minWidth: 460, minHeight: 520)
@@ -303,6 +358,18 @@ struct RouteFeaturesView: View {
         wafMode = route.waf?.mode ?? .detect
         wafParanoia = route.waf?.paranoiaLevel ?? 1
         wafExtra = route.waf?.extraDirectives ?? ""
+        // Issue #19: advanced proxy options.
+        streaming = route.flushInterval == -1
+        streamTimeout = route.streamTimeoutSeconds.map(String.init) ?? ""
+        dialTimeout = route.proxyTransport?.dialTimeoutSeconds.map(String.init) ?? ""
+        readTimeout = route.proxyTransport?.readTimeoutSeconds.map(String.init) ?? ""
+        writeTimeout = route.proxyTransport?.writeTimeoutSeconds.map(String.init) ?? ""
+        responseHeaderTimeout = route.proxyTransport?.responseHeaderTimeoutSeconds.map(String.init) ?? ""
+        lbRetryCount = route.lbRetries?.retries.map(String.init) ?? ""
+        lbTryDuration = route.lbRetries?.tryDurationSeconds.map(String.init) ?? ""
+        trustedProxiesText = route.trustedProxies?.joined(separator: ", ") ?? ""
+        proxyMethod = route.proxyMethod ?? ""
+        terminalRoute = route.terminal ?? false
         // M8: reflect an existing k8s declaration in the picker.
         if let k8s = route.k8sBackend {
             backendKind = .kubernetes
@@ -318,6 +385,53 @@ struct RouteFeaturesView: View {
 
     private func mutateRoute(_ mutate: (inout Route) -> Void) {
         model.updateRouteFeatures(route.id, in: listenerID, vhostID: vhostID, mutate)
+    }
+
+    // MARK: - Issue #19: advanced proxy helpers
+
+    /// A labeled numeric field with an optional hint caption.
+    @ViewBuilder
+    private func secondsField(_ label: String, text: Binding<String>, hint: String) -> some View {
+        TextField(label, text: text)
+        if !hint.isEmpty {
+            Text(hint).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// True when any advanced field differs from what's persisted on the route.
+    private var advancedHasChanges: Bool {
+        route.flushInterval != (streaming ? -1 : nil)
+            || route.streamTimeoutSeconds != Int(streamTimeout)
+            || route.proxyTransport?.readTimeoutSeconds != Int(readTimeout)
+            || route.proxyTransport?.writeTimeoutSeconds != Int(writeTimeout)
+            || route.proxyTransport?.dialTimeoutSeconds != Int(dialTimeout)
+            || route.proxyTransport?.responseHeaderTimeoutSeconds != Int(responseHeaderTimeout)
+            || route.lbRetries?.retries != Int(lbRetryCount)
+            || route.lbRetries?.tryDurationSeconds != Int(lbTryDuration)
+            || (route.trustedProxies?.joined(separator: ", ") ?? "") != trustedProxiesText
+            || (route.proxyMethod ?? "") != proxyMethod
+            || (route.terminal ?? false) != terminalRoute
+    }
+
+    private func commitAdvanced() {
+        mutateRoute { r in
+            r.flushInterval = streaming ? -1 : nil
+            r.streamTimeoutSeconds = Int(streamTimeout)
+            var t = r.proxyTransport ?? ProxyTransport()
+            t.dialTimeoutSeconds = Int(dialTimeout)
+            t.readTimeoutSeconds = Int(readTimeout)
+            t.writeTimeoutSeconds = Int(writeTimeout)
+            t.responseHeaderTimeoutSeconds = Int(responseHeaderTimeout)
+            r.proxyTransport = t.isEmpty ? nil : t
+            var lb = r.lbRetries ?? ProxyLBRetries()
+            lb.retries = Int(lbRetryCount)
+            lb.tryDurationSeconds = Int(lbTryDuration)
+            r.lbRetries = lb.isEmpty ? nil : lb
+            let cidrs = trustedProxiesText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            r.trustedProxies = cidrs.isEmpty ? nil : cidrs
+            r.proxyMethod = proxyMethod.isEmpty ? nil : proxyMethod
+            r.terminal = terminalRoute ? true : nil
+        }
     }
 
     // MARK: - M8 k8s backend helpers
