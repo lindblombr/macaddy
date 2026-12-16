@@ -16,7 +16,7 @@ CORAZA_VERSION="v2.7.0"
 # char tokens and rejects modern user/account API tokens. Tracked upstream;
 # revert to a tag once one ships with the fix. See SPEC §12.9.
 CLOUDFLARE_VERSION="a8737d095ad5a48ca031cea6ab704057dbc2d250"
-DESEC_VERSION="v1.1.0"
+DESEC_VERSION="v1.1.1"
 ROUTE53_VERSION="v1.6.3"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
