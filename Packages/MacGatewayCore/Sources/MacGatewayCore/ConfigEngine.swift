@@ -50,20 +50,56 @@ public struct ConfigEngine: Sendable {
             let tlsMode = listener.tlsMode ?? .plainHTTP
 
             // Listener-level redirect (SPEC L-2): a redirect listener serves
-            // no vhosts/routes — one catch-all static_response route instead.
+            // no vhosts/routes — it redirects plaintext HTTP to HTTPS.
             // Shape probe-verified against Caddy 2.11.9 (`redir` adapts to
             // static_response + Location header + status_code; validates).
+            //
+            // Issue #22 (follow-up): the redirect MUST only fire for KNOWN
+            // vhosts. The old single catch-all route redirected EVERY host
+            // (including unknown domains / bots) to one hardcoded target, and
+            // `{host}` does NOT expand in a static_response Location (probed
+            // 2026-12-17 — it comes through literally). So we emit ONE redirect
+            // route PER configured vhost host, with the concrete host baked into
+            // the Location, then a trailing 404 catch-all so unknown hosts get a
+            // 404 on this port too (not a redirect). When no vhost hosts exist,
+            // we fall back to the legacy single catch-all (back-compat).
             if let redirect = listener.redirect, !redirect.uri.isEmpty {
                 guard (300...399).contains(redirect.statusCode) else {
                     throw ConfigError.invalidRedirectStatus(redirect.statusCode)
                 }
-                routes = [[
-                    "handle": [[
-                        "handler": "static_response",
-                        "headers": ["Location": [redirect.uri]],
-                        "status_code": redirect.statusCode,
-                    ]],
-                ]]
+                let vhostHosts = Self.allVHostHosts(config)
+                if vhostHosts.isEmpty {
+                    // Legacy behavior: single catch-all redirect (no known vhosts
+                    // to scope to). Unknown hosts redirect too — back-compat.
+                    routes = [[
+                        "handle": [[
+                            "handler": "static_response",
+                            "headers": ["Location": [redirect.uri]],
+                            "status_code": redirect.statusCode,
+                        ]],
+                    ]]
+                } else {
+                    // Per-vhost redirect routes + 404 catch-all for unknown hosts.
+                    for host in vhostHosts {
+                        routes.append([
+                            "match": [["host": [host]]],
+                            "handle": [[
+                                "handler": "static_response",
+                                "headers": ["Location": [Self.redirectLocation(redirect.uri, forHost: host)]],
+                                "status_code": redirect.statusCode,
+                            ]],
+                            "terminal": true,
+                        ])
+                    }
+                    routes.append([
+                        "handle": [[
+                            "handler": "static_response",
+                            "status_code": 404,
+                            "body": "404 not found",
+                        ]],
+                        "terminal": true,
+                    ])
+                }
                 let redirectServer: [String: Any] = [
                     "listen": [":\(listener.port)"], "routes": routes,
                 ]
@@ -273,6 +309,25 @@ public struct ConfigEngine: Sendable {
                 throw ConfigError.noRoutes(listenerPort: listener.port)
             }
 
+            // Issue #22: append a default 404 catch-all to every TLS (serving)
+            // listener. Without it, a request for an unlisted host matches
+            // nothing and Caddy serves its default EMPTY 200 (probe-verified
+            // 2026-12-16) — unknown domains silently "succeed". A terminal,
+            // matcher-less static_response 404 at the end of the route list
+            // catches anything not already terminally matched, so unknown
+            // domains get an explicit 404 (no redirect, no auth flow). It is
+            // appended LAST and is terminal, so it never shadows a real vhost
+            // or portal route. Redirect listeners are handled separately above
+            // and intentionally keep their catch-all redirect.
+            routes.append([
+                "handle": [[
+                    "handler": "static_response",
+                    "status_code": 404,
+                    "body": "404 not found",
+                ]],
+                "terminal": true,
+            ])
+
             var server: [String: Any] = ["listen": [":\(listener.port)"], "routes": routes]
             // M3 FIX (found by live DNS-01 E2E 2026-12-05): automatic_https
             // must stay ENABLED for .automaticHTTPS listeners — disabling it
@@ -392,6 +447,70 @@ public struct ConfigEngine: Sendable {
         var s = server
         s["logs"] = ["default_logger_name": "access"]
         return s
+    }
+
+    /// Issue #22: every host configured as a vhost across all SERVING (non-
+    /// redirect) listeners, de-duplicated, in first-seen order. Used to scope
+    /// the redirect listener so it only redirects known vhosts.
+    static func allVHostHosts(_ config: GatewayConfig) -> [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for listener in config.listeners where listener.redirect == nil {
+            for vhost in listener.vhosts {
+                for host in vhost.hosts where !host.isEmpty && !seen.contains(host) {
+                    seen.insert(host)
+                    ordered.append(host)
+                }
+            }
+        }
+        return ordered
+    }
+
+    /// Issue #22: build the redirect Location for a specific vhost host.
+    ///
+    /// `{host}` does NOT expand in a Caddy `static_response` Location header
+    /// (probe-verified 2026-12-17 — it comes through literally), so we cannot
+    /// rely on a `{host}` placeholder in the configured URI. Instead:
+    /// - If the URI contains a literal `{host}` placeholder, substitute it with
+    ///   the concrete host (covers URIs authored with `{host}`).
+    /// - Otherwise, if the URI's authority is a hardcoded host that is NOT this
+    ///   vhost's host, replace that authority host with this vhost's host (the
+    ///   common case: a single hardcoded target like `https://lab4t.xyz:8443`
+    ///   that should become per-vhost).
+    /// - Otherwise leave the URI as-is (already host-agnostic, e.g. only path
+    ///   placeholders).
+    static func redirectLocation(_ uri: String, forHost host: String) -> String {
+        if uri.contains("{host}") {
+            return uri.replacingOccurrences(of: "{host}", with: host)
+        }
+        // Replace a hardcoded authority host with this vhost's host.
+        // Authority = between "://" and the first terminator: "/" (path), "{"
+        // (a Caddy placeholder like {uri}/{http.request.uri} that must NOT be
+        // treated as part of the host), or end of string.
+        guard let schemeRange = uri.range(of: "://") else { return uri }
+        let authorityStart = schemeRange.upperBound
+        // Authority ends at the first terminator: "/" (path), "{" (a Caddy
+        // placeholder like {uri}/{http.request.uri} that must NOT be treated as
+        // part of the host), or end of string.
+        var authorityEnd = uri.endIndex
+        if let slash = uri[authorityStart...].firstIndex(of: "/") { authorityEnd = slash }
+        if let brace = uri[authorityStart...].firstIndex(of: "{"), brace < authorityEnd { authorityEnd = brace }
+        let authority = String(uri[authorityStart..<authorityEnd])
+
+        // Split off optional userinfo@ and optional :port, replace only the host.
+        var userinfo = ""
+        var hostPort = authority
+        if let at = hostPort.lastIndex(of: "@") {
+            userinfo = String(hostPort[hostPort.startIndex..<at]) + "@"
+            hostPort = String(hostPort[hostPort.index(after: at)...])
+        }
+        var port = ""
+        if let colon = hostPort.lastIndex(of: ":") {
+            port = String(hostPort[colon...])
+            hostPort = String(hostPort[hostPort.startIndex..<colon])
+        }
+        let newAuthority = userinfo + host + port
+        return uri.replacingCharacters(in: authorityStart..<authorityEnd, with: newAuthority)
     }
 
     /// Build (or merge) an ACME automation policy for a vhost's subjects.
@@ -831,10 +950,14 @@ public struct ConfigEngine: Sendable {
         if !matchers.isEmpty {
             entry["match"] = matchers
         }
-        // Issue #19: route-level terminal flag (default off).
-        if route.terminal == true {
-            entry["terminal"] = true
-        }
+        // Issue #22: vhost content routes are TERMINAL by default. Each vhost
+        // route is host+path scoped (issue #6 single-matcher-set), so a terminal
+        // match means "this host+path is fully served here; stop evaluating" —
+        // a request can never fall through into a later vhost's handlers. The
+        // per-route `terminal` field (issue #19) can still force it off, but the
+        // default for a vhost route is now terminal. Portal routes are built
+        // separately (renderPortalRoutes) and intentionally stay non-terminal.
+        entry["terminal"] = route.terminal ?? true
         return entry
     }
 

@@ -113,6 +113,9 @@ struct AdvancedProxyTests {
         #expect(!s.contains("stream_timeout"))
         #expect(!s.contains("\"transport\""))
         #expect(!s.contains("trusted_proxies"))
-        #expect(!s.contains("\"terminal\""))
+        // Issue #22: vhost routes are terminal by default and a trailing 404
+        // catch-all is present, so "terminal" now legitimately appears — the
+        // old "no terminal key" assertion is obsolete. The point of this test
+        // is that no ADVANCED PROXY field leaks in when unset.
     }
 }

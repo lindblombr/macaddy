@@ -109,7 +109,8 @@ struct M2RenderTests {
         let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         let srv = (((obj["apps"] as! [String: Any])["http"] as! [String: Any])["servers"] as! [String: Any])["srv0"] as! [String: Any]
         let routes = srv["routes"] as! [[String: Any]]
-        #expect(routes.count == 2)
+        // Issue #22: deny(403) + proxy + trailing default-404 catch-all.
+        #expect(routes.count == 3)
         // First route is the deny (403), second is the proxy.
         let firstHandle = routes[0]["handle"] as! [[String: Any]]
         #expect(firstHandle[0]["handler"] as? String == "static_response")
