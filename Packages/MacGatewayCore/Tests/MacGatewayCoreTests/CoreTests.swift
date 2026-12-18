@@ -22,7 +22,8 @@ struct ConfigEngineRenderTests {
         #expect(srv["listen"] as? [String] == [":8080"])
 
         let routes = srv["routes"] as! [[String: Any]]
-        #expect(routes.count == 1)
+        // Issue #22: vhost route + a trailing default-404 catch-all.
+        #expect(routes.count == 2)
         // Issue #6: host and path live in ONE matcher set (Caddy ORs separate
         // objects; ANDs keys within one). Two objects would mean host OR path.
         let match = routes[0]["match"] as! [[String: Any]]

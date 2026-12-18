@@ -273,6 +273,25 @@ public struct ConfigEngine: Sendable {
                 throw ConfigError.noRoutes(listenerPort: listener.port)
             }
 
+            // Issue #22: append a default 404 catch-all to every TLS (serving)
+            // listener. Without it, a request for an unlisted host matches
+            // nothing and Caddy serves its default EMPTY 200 (probe-verified
+            // 2026-12-16) — unknown domains silently "succeed". A terminal,
+            // matcher-less static_response 404 at the end of the route list
+            // catches anything not already terminally matched, so unknown
+            // domains get an explicit 404 (no redirect, no auth flow). It is
+            // appended LAST and is terminal, so it never shadows a real vhost
+            // or portal route. Redirect listeners are handled separately above
+            // and intentionally keep their catch-all redirect.
+            routes.append([
+                "handle": [[
+                    "handler": "static_response",
+                    "status_code": 404,
+                    "body": "404 not found",
+                ]],
+                "terminal": true,
+            ])
+
             var server: [String: Any] = ["listen": [":\(listener.port)"], "routes": routes]
             // M3 FIX (found by live DNS-01 E2E 2026-12-05): automatic_https
             // must stay ENABLED for .automaticHTTPS listeners — disabling it
@@ -831,10 +850,14 @@ public struct ConfigEngine: Sendable {
         if !matchers.isEmpty {
             entry["match"] = matchers
         }
-        // Issue #19: route-level terminal flag (default off).
-        if route.terminal == true {
-            entry["terminal"] = true
-        }
+        // Issue #22: vhost content routes are TERMINAL by default. Each vhost
+        // route is host+path scoped (issue #6 single-matcher-set), so a terminal
+        // match means "this host+path is fully served here; stop evaluating" —
+        // a request can never fall through into a later vhost's handlers. The
+        // per-route `terminal` field (issue #19) can still force it off, but the
+        // default for a vhost route is now terminal. Portal routes are built
+        // separately (renderPortalRoutes) and intentionally stay non-terminal.
+        entry["terminal"] = route.terminal ?? true
         return entry
     }
 
