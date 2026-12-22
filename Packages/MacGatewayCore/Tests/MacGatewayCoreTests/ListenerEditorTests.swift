@@ -74,6 +74,18 @@ struct ListenerEditorTests {
         #expect(!text.contains("disabled.example"))
     }
 
+    @Test("redirect hosts exclude all-disabled routes but retain empty enabled vhosts")
+    func redirectHostsRespectDisabledRoutes() {
+        let active = VHost(hosts: ["active.example"], routes: [route(path: "/*", dial: "127.0.0.1:8000")])
+        var allRoutesDisabled = VHost(hosts: ["disabled-routes.example"], routes: [route(path: "/*", dial: "127.0.0.1:8001")])
+        allRoutesDisabled.routes[0].enabled = false
+        let emptyEnabled = VHost(hosts: ["empty.example"])
+        var disabledVHost = VHost(hosts: ["disabled-vhost.example"], routes: [route(path: "/*", dial: "127.0.0.1:8002")])
+        disabledVHost.enabled = false
+        let config = GatewayConfig(listeners: [Listener(port: 8443, vhosts: [active, allRoutesDisabled, emptyEnabled, disabledVHost])])
+        #expect(ConfigEngine.allVHostHosts(config) == ["active.example", "empty.example"])
+    }
+
     @Test("specificity ordering puts specific paths before wildcards without reordering renderer output")
     func insertionOrderingMostSpecificFirst() {
         let broad = route(path: "/*", dial: "127.0.0.1:8000")

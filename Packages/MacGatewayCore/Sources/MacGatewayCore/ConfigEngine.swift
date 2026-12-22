@@ -478,6 +478,10 @@ public struct ConfigEngine: Sendable {
         var ordered: [String] = []
         for listener in config.listeners where listener.redirect == nil {
             for vhost in listener.vhosts where vhost.isEnabled {
+                // An enabled vhost with no routes remains a known redirect
+                // target for backward compatibility. If routes exist but all
+                // are disabled, the vhost is inactive and must not redirect.
+                if !vhost.routes.isEmpty && !vhost.routes.contains(where: { $0.isEnabled }) { continue }
                 for host in vhost.hosts where !host.isEmpty && !seen.contains(host) {
                     seen.insert(host)
                     ordered.append(host)
