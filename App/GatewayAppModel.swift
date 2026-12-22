@@ -155,9 +155,9 @@ final class GatewayAppModel {
     /// All routes across all listeners/vhosts that declare a k8s back-end.
     private func k8sBackends() -> [(backend: K8sBackend, portHint: Int)] {
         var out: [(K8sBackend, Int)] = []
-        for listener in config.listeners {
-            for vhost in listener.vhosts {
-                for route in vhost.routes {
+        for listener in config.listeners where listener.redirect == nil {
+            for vhost in listener.vhosts where vhost.isEnabled {
+                for route in vhost.routes where route.isEnabled {
                     if let k8s = route.k8sBackend {
                         // portHint: the Gateway's HTTP listener port when the
                         // declaration omits one; 80 is the Gateway API default.
@@ -257,7 +257,9 @@ final class GatewayAppModel {
             for (vi, _) in config.listeners[li].vhosts.enumerated() {
                 for (ri, _) in config.listeners[li].vhosts[vi].routes.enumerated() {
                     let route = config.listeners[li].vhosts[vi].routes[ri]
-                    guard route.k8sBackend == backend else { continue }
+                    guard config.listeners[li].vhosts[vi].isEnabled,
+                          route.isEnabled,
+                          route.k8sBackend == backend else { continue }
                     if route.upstreams.count == 1, route.upstreams[0].dial == address {
                         return false // already current
                     }
@@ -945,6 +947,63 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
+    /// Issue #24: remove a vhost from a listener. The UI asks for confirmation
+    /// before calling this; the model operation itself is deliberately small.
+    func removeVHost(id vhostID: UUID, in listenerID: UUID) {
+        guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }) else { return }
+        config.listeners[li].vhosts.removeAll { $0.id == vhostID }
+        Task { await applyConfig() }
+    }
+
+    func setVHostEnabled(_ enabled: Bool, id vhostID: UUID, in listenerID: UUID) {
+        guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }),
+              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }) else { return }
+        config.listeners[li].vhosts[vi].enabled = enabled
+        Task { await applyConfig() }
+    }
+
+    func setRouteEnabled(_ enabled: Bool, routeID: UUID, in listenerID: UUID, vhostID: UUID) {
+        guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }),
+              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }),
+              let ri = config.listeners[li].vhosts[vi].routes.firstIndex(where: { $0.id == routeID }) else { return }
+        config.listeners[li].vhosts[vi].routes[ri].enabled = enabled
+        Task { await applyConfig() }
+    }
+
+    /// Move a route within its vhost. Array order is Caddy's match precedence;
+    /// this is an explicit user edit, not an implicit renderer sort.
+    func moveRoute(from source: Int, to destination: Int, in listenerID: UUID, vhostID: UUID) {
+        guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }),
+              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }) else { return }
+        let routes = config.listeners[li].vhosts[vi].routes
+        guard routes.indices.contains(source), routes.indices.contains(destination), source != destination else { return }
+        config.listeners[li].vhosts[vi].routes = Route.movedRoute(from: source, to: destination, in: routes)
+        Task { await applyConfig() }
+    }
+
+    /// Move routes to an explicit destination index. This is the single-index
+    /// form used by drag/drop and the arrow buttons; multi-row AppKit offsets
+    /// are not needed by the SwiftUI editor.
+    func moveRoute(toDestination destination: Int, routeID: UUID, in listenerID: UUID, vhostID: UUID) {
+        guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }),
+              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }),
+              let source = config.listeners[li].vhosts[vi].routes.firstIndex(where: { $0.id == routeID }) else { return }
+        moveRoute(from: source, to: destination, in: listenerID, vhostID: vhostID)
+    }
+
+    /// Optional explicit normalization for newly created route lists. Existing
+    /// routes are only reordered when the user invokes this action.
+    func sortRoutesByPrecedence(in listenerID: UUID, vhostID: UUID) {
+        guard let li = config.listeners.firstIndex(where: { $0.id == listenerID }),
+              let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }) else { return }
+        config.listeners[li].vhosts[vi].routes = config.listeners[li].vhosts[vi].routes.enumerated().sorted {
+            let left = Route.precedenceRank(for: $0.element)
+            let right = Route.precedenceRank(for: $1.element)
+            return left == right ? $0.offset < $1.offset : left > right
+        }.map(\.element)
+        Task { await applyConfig() }
+    }
+
     /// Add a route. `dial` may be empty: a route with no upstream and no k8s
     /// declaration is an explicit "backend not configured yet" state (the
     /// feature sheet opens immediately so the user can pick a Kubernetes
@@ -957,7 +1016,10 @@ final class GatewayAppModel {
               let vi = config.listeners[li].vhosts.firstIndex(where: { $0.id == vhostID }) else { return nil }
         let route = Route(pathPrefix: pathPrefix,
                           upstreams: dial.isEmpty ? [] : [Upstream(dial: dial)])
-        config.listeners[li].vhosts[vi].routes.append(route)
+        // Issue #24: new routes are inserted most-specific-first so /v1/* is
+        // reachable before /*. Existing routes retain their relative order.
+        config.listeners[li].vhosts[vi].routes = Route().insertingByPrecedence(
+            route, into: config.listeners[li].vhosts[vi].routes)
         persistModel()
         // Only apply when the route is immediately renderable. A dial-less
         // route is "backend not configured yet" — the feature sheet opens
@@ -1181,9 +1243,9 @@ final class GatewayAppModel {
 
         // Backend reachability: TCP-dial each unique upstream dial address.
         var upstreams: [String] = []
-        for listener in config.listeners {
-            for vhost in listener.vhosts {
-                for route in vhost.routes {
+        for listener in config.listeners where listener.redirect == nil {
+            for vhost in listener.vhosts where vhost.isEnabled {
+                for route in vhost.routes where route.isEnabled {
                     for up in route.upstreams where !upstreams.contains(up.dial) {
                         upstreams.append(up.dial)
                     }
@@ -1205,9 +1267,9 @@ final class GatewayAppModel {
             let liveResolver = K8sLiveResolver()
             for entry in backends {
                 let configured: String? = {
-                    for listener in config.listeners {
-                        for vhost in listener.vhosts {
-                            for route in vhost.routes {
+                    for listener in config.listeners where listener.redirect == nil {
+                        for vhost in listener.vhosts where vhost.isEnabled {
+                            for route in vhost.routes where route.isEnabled {
                                 guard route.k8sBackend == entry.backend,
                                       let first = route.upstreams.first else { continue }
                                 return first.dial

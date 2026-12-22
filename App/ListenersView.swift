@@ -1,9 +1,8 @@
 import SwiftUI
 import MacGatewayCore
 
-/// Listeners & Routes editor (M1 subset: add/remove listeners, vhosts with
-/// host matchers, routes with a single upstream). Every edit triggers
-/// validate-then-apply (CF-1/CF-2). M2: per-route feature editor.
+/// Listeners & Routes editor. Edits are validated against the proxy, then
+/// applied atomically. Route array order is explicit Caddy match precedence.
 struct ListenersView: View {
     @Bindable var model: GatewayAppModel
     @State private var newPort: String = ""
@@ -14,8 +13,8 @@ struct ListenersView: View {
     /// Per-listener port edit drafts (digits only). Nil = show the live port.
     @State private var portDrafts: [UUID: String] = [:]
     @FocusState private var focusedPort: UUID?
+    @State private var vhostPendingDeletion: VHostDeletion?
 
-    /// Identifies which route's feature sheet to present.
     struct FeatureTarget: Identifiable, Equatable {
         let id = UUID()
         let listenerID: UUID
@@ -23,11 +22,17 @@ struct ListenersView: View {
         let routeID: UUID
     }
 
+    struct VHostDeletion: Identifiable {
+        let id = UUID()
+        let listenerID: UUID
+        let vhost: VHost
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Listeners & Routes").font(.largeTitle.bold())
-                Text("Each edit is validated against the proxy, then applied atomically. Invalid edits are rejected with the proxy's own error message.")
+                Text("Each edit is validated against the proxy, then applied atomically. Routes are matched in the order shown; drag or use the arrows to change precedence.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
@@ -61,6 +66,22 @@ struct ListenersView: View {
                 Text("Route not found").padding()
             }
         }
+        .alert("Delete vhost?", isPresented: Binding(
+            get: { vhostPendingDeletion != nil },
+            set: { if !$0 { vhostPendingDeletion = nil } }
+        )) {
+            Button("Cancel", role: .cancel) { vhostPendingDeletion = nil }
+            if let deletion = vhostPendingDeletion {
+                Button("Delete", role: .destructive) {
+                    model.removeVHost(id: deletion.vhost.id, in: deletion.listenerID)
+                    vhostPendingDeletion = nil
+                }
+            }
+        } message: {
+            if let deletion = vhostPendingDeletion {
+                Text("Remove \(deletion.vhost.hosts.isEmpty ? "the catch-all vhost" : deletion.vhost.hosts.joined(separator: ", ")) and all of its routes? This changes the live configuration after validation.")
+            }
+        }
     }
 
     private func findRoute(listenerID: UUID, vhostID: UUID, routeID: UUID) -> Route? {
@@ -75,7 +96,6 @@ struct ListenersView: View {
         Card(title: "Listener :" + String(listener.port, radix: 10)) {
             portEditor(listener)
             if let redirect = listener.redirect {
-                // Redirect listener: serves only the redirect response.
                 redirectEditor(listener, redirect)
             } else {
                 redirectSetup(listener)
@@ -83,15 +103,10 @@ struct ListenersView: View {
         }
     }
 
-    /// Editable bound port. Digits only — no commas or other separators can
-    /// be typed or displayed (the old `format: .number` field inserted
-    /// locale thousands separators like "8,080"). Commits on Enter or focus
-    /// loss; invalid or duplicate ports are rejected with a problem message.
     @ViewBuilder
     private func portEditor(_ listener: Listener) -> some View {
         HStack {
-            Text("Bound port")
-                .font(.callout)
+            Text("Bound port").font(.callout)
             TextField("", text: portDraftBinding(listener))
                 .frame(width: 90)
                 .textFieldStyle(.roundedBorder)
@@ -108,8 +123,6 @@ struct ListenersView: View {
         }
     }
 
-    /// Digits-only binding: strips commas and any non-digit character as
-    /// typed, capped at 5 digits (max port 65535).
     private func portDraftBinding(_ listener: Listener) -> Binding<String> {
         Binding(
             get: { portDrafts[listener.id] ?? String(listener.port) },
@@ -125,7 +138,6 @@ struct ListenersView: View {
         model.setListenerPort(port, listenerID: listenerID)
     }
 
-    /// Setup affordance shown on a normal listener: opt into redirect mode.
     @ViewBuilder
     private func redirectSetup(_ listener: Listener) -> some View {
         ForEach(listener.vhosts) { vhost in
@@ -147,7 +159,6 @@ struct ListenersView: View {
         HStack {
             Spacer()
             Button("Make this a redirect listener…") {
-                // Default: same host, same path, https. Edit inline after.
                 model.setListenerRedirect(ListenerRedirect(uri: "https://{host}{uri}", statusCode: 301),
                                           listenerID: listener.id)
             }
@@ -159,11 +170,10 @@ struct ListenersView: View {
         }
     }
 
-    /// Editor for a listener that is already a redirect listener.
     @ViewBuilder
     private func redirectEditor(_ listener: Listener, _ redirect: ListenerRedirect) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Redirect listener — every request is redirected; no routes are served.",
+            Label("Redirect listener — every known vhost is redirected; unknown hosts return 404.",
                   systemImage: "arrow.right.circle.fill")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -194,7 +204,7 @@ struct ListenersView: View {
                 .font(.callout)
             }
 
-            Text("Placeholders: {host} = incoming hostname, {uri} = path+query. E.g. https://{host}:8443{uri} keeps the host and path while moving to the TLS port.")
+            Text("Placeholders: {host} = incoming hostname, {uri} = path+query. Known vhosts redirect to themselves; unknown hosts return 404.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -202,48 +212,43 @@ struct ListenersView: View {
 
     @ViewBuilder
     private func vhostRow(_ vhost: VHost, listenerID: UUID) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(vhost.hosts.isEmpty ? "* (any host)" : vhost.hosts.joined(separator: ", "))
-                    .font(.subheadline.weight(.medium))
+                Toggle(isOn: Binding(
+                    get: { vhost.isEnabled },
+                    set: { model.setVHostEnabled($0, id: vhost.id, in: listenerID) }
+                )) {
+                    Text(vhost.hosts.isEmpty ? "* (any host)" : vhost.hosts.joined(separator: ", "))
+                        .font(.subheadline.weight(.medium))
+                        .strikethrough(!vhost.isEnabled)
+                }
+                .toggleStyle(.switch)
                 Spacer()
+                Button("Sort by specificity") {
+                    model.sortRoutesByPrecedence(in: listenerID, vhostID: vhost.id)
+                }
+                .font(.caption)
+                .disabled(vhost.routes.count < 2)
+                .help("Explicitly order specific paths before broader wildcards")
+                Button {
+                    vhostPendingDeletion = VHostDeletion(listenerID: listenerID, vhost: vhost)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.red)
+                .help("Delete vhost and all its routes")
             }
 
-            ForEach(vhost.routes) { route in
-                HStack {
-                    Text(route.pathPrefix).font(.callout).monospaced()
-                    Text("→").foregroundStyle(.secondary)
-                    ForEach(route.upstreams) { up in
-                        Text(up.dial).font(.callout).monospaced()
-                    }
-                    Spacer()
-                    Button {
-                        featureRoute = FeatureTarget(listenerID: listenerID,
-                                                     vhostID: vhost.id, routeID: route.id)
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Route features (rewrite, headers, LB, health, IP filter)")
-                    Button {
-                        model.removeRoute(routeID: route.id, in: listenerID, vhostID: vhost.id)
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                }
+            ForEach(Array(vhost.routes.enumerated()), id: \.element.id) { index, route in
+                routeRow(route, index: index, count: vhost.routes.count,
+                         listenerID: listenerID, vhostID: vhost.id)
             }
 
             HStack(spacing: 8) {
                 TextField("Path prefix", text: $newPrefix).frame(width: 120)
                 TextField("Backend host:port (optional — set later in the route editor)", text: $newDial)
                 Button("Add route") {
-                    // Dial optional: an empty dial creates an unconfigured
-                    // route and opens its editor immediately, where the user
-                    // can pick a Kubernetes HTTPRoute backend (bug fix
-                    // 2026-12-06: previously a host:port was required first).
                     let routeID = model.addRoute(
                         to: vhost.id, in: listenerID,
                         pathPrefix: newPrefix.isEmpty ? "/*" : newPrefix,
@@ -259,6 +264,76 @@ struct ListenersView: View {
             .font(.callout)
         }
         .padding(8)
+        .opacity(vhost.isEnabled ? 1 : 0.65)
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private func routeRow(_ route: Route, index: Int, count: Int,
+                          listenerID: UUID, vhostID: UUID) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.secondary)
+                .help("Drag this row to reorder; Caddy matches routes in list order")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(route.pathPrefix)
+                    .font(.callout).monospaced()
+                    .strikethrough(!route.isEnabled)
+                if !route.isEnabled {
+                    Text("Disabled — excluded from Caddy config")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            }
+            Text("→").foregroundStyle(.secondary)
+            ForEach(route.upstreams) { up in
+                Text(up.dial).font(.callout).monospaced()
+            }
+            Spacer()
+            Toggle(isOn: Binding(
+                get: { route.isEnabled },
+                set: { model.setRouteEnabled($0, routeID: route.id, in: listenerID, vhostID: vhostID) }
+            )) {
+                Text(route.isEnabled ? "Enabled" : "Disabled")
+            }
+            .toggleStyle(.switch)
+            .labelsHidden()
+            Button {
+                model.moveRoute(from: index, to: index - 1, in: listenerID, vhostID: vhostID)
+            } label: { Image(systemName: "chevron.up") }
+                .buttonStyle(.plain).disabled(index == 0)
+                .help("Move route earlier (higher precedence)")
+            Button {
+                model.moveRoute(from: index, to: index + 1, in: listenerID, vhostID: vhostID)
+            } label: { Image(systemName: "chevron.down") }
+                .buttonStyle(.plain).disabled(index == count - 1)
+                .help("Move route later (lower precedence)")
+            Button {
+                featureRoute = FeatureTarget(listenerID: listenerID,
+                                             vhostID: vhostID, routeID: route.id)
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Route features (rewrite, headers, LB, health, IP filter)")
+            Button {
+                model.removeRoute(routeID: route.id, in: listenerID, vhostID: vhostID)
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Delete route")
+        }
+        .onDrag {
+            NSItemProvider(object: route.id.uuidString as NSString)
+        }
+        .onDrop(of: [.text], delegate: RouteDropDelegate { sourceID in
+            guard let source = model.config.listeners
+                .first(where: { $0.id == listenerID })?
+                .vhosts.first(where: { $0.id == vhostID })?
+                .routes.firstIndex(where: { $0.id == sourceID }) else { return }
+            model.moveRoute(from: source, to: index, in: listenerID, vhostID: vhostID)
+        })
     }
 }

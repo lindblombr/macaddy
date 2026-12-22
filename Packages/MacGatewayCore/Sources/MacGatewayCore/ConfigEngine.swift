@@ -48,6 +48,26 @@ public struct ConfigEngine: Sendable {
             var routes: [[String: Any]] = []
             var tlsConnectionPolicies: [[String: Any]] = []
             let tlsMode = listener.tlsMode ?? .plainHTTP
+            // Issue #24: disabled vhosts/routes stay editable in the model but
+            // have no effect on the running configuration. Disabled vhosts are
+            // excluded from route, auth, and TLS rendering; disabled routes
+            // are skipped individually below.
+            let enabledVhosts = listener.vhosts.filter { $0.isEnabled }
+            // Route/auth/TLS rendering only includes vhosts with an enabled
+            // route. Redirect host discovery separately retains enabled empty
+            // vhosts for backward compatibility (see allVHostHosts).
+            let activeVhosts = enabledVhosts.filter {
+                $0.routes.contains { $0.isEnabled }
+            }
+            // Distinguish an intentionally empty listener from one whose
+            // configured entries were all disabled. The former remains an
+            // error; the latter is a valid 404-only listener. An enabled vhost
+            // with no routes is also an incomplete configuration, not a
+            // deliberate disable action.
+            let hasConfiguredEntries = listener.vhosts.contains { vhost in
+                !vhost.routes.isEmpty
+            }
+            let onlyDisabledEntries = hasConfiguredEntries && activeVhosts.isEmpty
 
             // Listener-level redirect (SPEC L-2): a redirect listener serves
             // no vhosts/routes — it redirects plaintext HTTP to HTTPS.
@@ -124,9 +144,10 @@ public struct ConfigEngine: Sendable {
             // page never disappears mid-setup. Mixed listeners scope correctly:
             // public vhosts keep their own paths, auth vhosts keep the portal.
             var portalOptOutHosts: [String] = []
-            for vhost in listener.vhosts {
-                let allOptedOut = !vhost.routes.isEmpty
-                    && vhost.routes.allSatisfy { $0.auth == RouteAuth.none }
+            for vhost in activeVhosts {
+                let enabledRoutes = vhost.routes.filter { $0.isEnabled }
+                let allOptedOut = !enabledRoutes.isEmpty
+                    && enabledRoutes.allSatisfy { $0.auth == RouteAuth.none }
                 guard allOptedOut else { continue }
                 for h in vhost.hosts where !portalOptOutHosts.contains(h) {
                     portalOptOutHosts.append(h)
@@ -143,7 +164,7 @@ public struct ConfigEngine: Sendable {
             //  - mixed: scope to the non-opted-out hosts.
             //  - nothing opted out: host-agnostic == scoping to everything.
             var allHosts: [String] = []
-            for vhost in listener.vhosts {
+            for vhost in activeVhosts {
                 for h in vhost.hosts where !allHosts.contains(h) { allHosts.append(h) }
             }
             let portalHosts = allHosts.filter { !portalOptOutHosts.contains($0) }
@@ -151,8 +172,8 @@ public struct ConfigEngine: Sendable {
             let portalScopeHosts: [String]? =
                 (allHosts.isEmpty || portalHosts.count == allHosts.count) ? nil : portalHosts
 
-            for vhost in listener.vhosts {
-                for route in vhost.routes {
+            for vhost in activeVhosts {
+                for route in vhost.routes where route.isEnabled {
                     // M8: a route declaring a k8s back-end is allowed to have
                     // no upstreams yet — the watcher resolves it after apply.
                     // Rendering it then emits a temporary 503 route instead of
@@ -305,7 +326,7 @@ public struct ConfigEngine: Sendable {
                 }
             }
 
-            if routes.isEmpty {
+            if routes.isEmpty && !onlyDisabledEntries {
                 throw ConfigError.noRoutes(listenerPort: listener.port)
             }
 
@@ -346,7 +367,7 @@ public struct ConfigEngine: Sendable {
         // listener's first vhost must carry cert/key. Rendered into
         // apps.tls.certificates.load_files + a catch-all connection policy.
         for (index, listener) in config.listeners.enumerated() where listener.tlsMode == .manualHTTPS {
-            guard let vhost = listener.vhosts.first,
+            guard let vhost = listener.vhosts.first(where: { $0.isEnabled }),
                   let tls = vhost.tls, tls.mode == .manual,
                   let cert = tls.certFile, let key = tls.keyFile else {
                 throw ConfigError.missingManualCert
@@ -390,8 +411,8 @@ public struct ConfigEngine: Sendable {
             // suffix of every vhost host this config serves (covers subdomains
             // of lab4t.xyz), any path.
             var domains: [String] = []
-            for listener in config.listeners {
-                for vhost in listener.vhosts {
+            for listener in config.listeners where listener.redirect == nil {
+                for vhost in listener.vhosts where vhost.isEnabled && vhost.routes.contains(where: { $0.isEnabled }) {
                     for host in vhost.hosts where !host.hasPrefix("*") && !domains.contains(host) {
                         domains.append(host)
                     }
@@ -456,7 +477,7 @@ public struct ConfigEngine: Sendable {
         var seen = Set<String>()
         var ordered: [String] = []
         for listener in config.listeners where listener.redirect == nil {
-            for vhost in listener.vhosts {
+            for vhost in listener.vhosts where vhost.isEnabled {
                 for host in vhost.hosts where !host.isEmpty && !seen.contains(host) {
                     seen.insert(host)
                     ordered.append(host)
