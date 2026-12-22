@@ -114,8 +114,9 @@ public struct AccessLogMetrics: Sendable {
     }
 
     /// Match a request URI against the model's routes to attribute it.
-    /// Returns the matched route's display label, or "(unmatched)".
-    /// Matching is longest-prefix-wins on pathPrefix, host-aware.
+    /// Returns the first matching route's display label, or "(unmatched)".
+    /// This mirrors Caddy's route-array precedence instead of independently
+    /// choosing the longest prefix (issue #24: explicit order is authoritative).
     static func matchRoute(host: String, uri: String,
                            config: GatewayConfig) -> String {
         let normHost = normalizeHost(host)
@@ -123,33 +124,27 @@ public struct AccessLogMetrics: Sendable {
         let path = uri.hasPrefix("/") ? uri : "/"
         let pathOnly = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
 
-        var bestMatch: String?
-        var bestLen = -1
-
-        for listener in config.listeners {
-            for vhost in listener.vhosts {
+        for listener in config.listeners where listener.redirect == nil {
+            for vhost in listener.vhosts where vhost.isEnabled {
                 let hostMatches = vhost.hosts.isEmpty
                     || vhost.hosts.contains { hostMatcher($0, matches: normHost) }
                 guard hostMatches else { continue }
-                for route in vhost.routes {
+                for route in vhost.routes where route.isEnabled {
                     let prefix = route.pathPrefix.isEmpty ? "/*" : route.pathPrefix
                     // Prefix match: "/llm/*" matches "/llm/..." and "/llm".
                     let base = prefix.hasSuffix("/*")
                         ? String(prefix.dropLast(2))
                         : prefix
                     if pathOnly == base || pathOnly.hasPrefix(base == "/" ? "/" : base + "/") || pathOnly.hasPrefix(base) {
-                        if base.count > bestLen {
-                            bestLen = base.count
-                            let routeLabel = vhost.hosts.isEmpty
-                                ? "*\(prefix)"
-                                : "\(vhost.hosts.joined(separator: ","))\(prefix)"
-                            bestMatch = routeLabel
-                        }
+                        let routeLabel = vhost.hosts.isEmpty
+                            ? "*\(prefix)"
+                            : "\(vhost.hosts.joined(separator: ","))\(prefix)"
+                        return routeLabel
                     }
                 }
             }
         }
-        return bestMatch ?? "(unmatched)"
+        return "(unmatched)"
     }
 
     /// Host matcher supporting wildcards ("*.example.com").

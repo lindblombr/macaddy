@@ -195,9 +195,9 @@ extension MenuBarController: NSMenuDelegate {
     static func servedRoutes(_ config: GatewayConfig) -> [String] {
         var lines: [String] = []
         for listener in config.listeners where listener.redirect == nil {
-            for vhost in listener.vhosts {
+            for vhost in listener.vhosts where vhost.isEnabled {
                 let host = vhost.hosts.first ?? "(no host)"
-                for route in vhost.routes {
+                for route in vhost.routes where route.isEnabled {
                     let target: String
                     if let k8s = route.k8sBackend {
                         // The resolved dial lives in route.upstreams (the

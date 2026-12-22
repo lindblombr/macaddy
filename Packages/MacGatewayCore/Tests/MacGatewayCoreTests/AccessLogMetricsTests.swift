@@ -49,20 +49,30 @@ struct AccessLogMetricsTests {
         #expect(AccessLogMetrics.normalizeHost("localhost") == "localhost")
     }
 
-    @Test("route matching is longest-prefix-wins and host-aware")
+    @Test("route matching follows configured precedence and host matchers")
     func routeMatching() {
         let cfg = config
         #expect(AccessLogMetrics.matchRoute(host: "lab4t.xyz", uri: "/llm/v1/models", config: cfg)
                 == "lab4t.xyz/llm/*")
         #expect(AccessLogMetrics.matchRoute(host: "lab4t.xyz", uri: "/api/things", config: cfg)
                 == "lab4t.xyz/api/*")
-        // Query strings don't break matching.
         #expect(AccessLogMetrics.matchRoute(host: "lab4t.xyz", uri: "/llm/v1/models?q=1", config: cfg)
                 == "lab4t.xyz/llm/*")
-        // Unknown host still attributes by path when vhost has no host match? No —
-        // unmatched host falls through to (unmatched).
         #expect(AccessLogMetrics.matchRoute(host: "other.com", uri: "/llm/x", config: cfg)
                 == "(unmatched)")
+    }
+
+    @Test("route matching honors explicit order and excludes disabled routes")
+    func routeMatchingPrecedence() {
+        var broad = Route(pathPrefix: "/*", upstreams: [Upstream(dial: "127.0.0.1:8000")])
+        let specific = Route(pathPrefix: "/v1/*", upstreams: [Upstream(dial: "127.0.0.1:8001")])
+        let disabled = Route(pathPrefix: "/disabled/*", upstreams: [Upstream(dial: "127.0.0.1:8002")])
+        broad.enabled = true
+        var disabledRoute = disabled
+        disabledRoute.enabled = false
+        let cfg = GatewayConfig(listeners: [Listener(port: 8443, vhosts: [VHost(hosts: ["lab4t.xyz"], routes: [broad, specific, disabledRoute])])])
+        #expect(AccessLogMetrics.matchRoute(host: "lab4t.xyz", uri: "/v1/models", config: cfg) == "lab4t.xyz/*")
+        #expect(AccessLogMetrics.matchRoute(host: "lab4t.xyz", uri: "/disabled/x", config: cfg) == "lab4t.xyz/*")
     }
 
     @Test("wildcard host matcher")

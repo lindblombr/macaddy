@@ -152,15 +152,20 @@ public struct VHost: Codable, Sendable, Identifiable, Equatable {
     public var routes: [Route]
     /// M3: per-vhost TLS override (SPEC TLS-1..TLS-3). Nil = inherit listener.
     public var tls: VHostTLS?
+    /// Issue #24: keep the vhost editable without rendering it. Defaults to
+    /// true so persisted configs written before this field still decode
+    /// unchanged.
+    public var enabled: Bool
 
     public init(id: UUID = UUID(), hosts: [String] = [], routes: [Route] = [], tls: VHostTLS? = nil) {
         self.id = id
         self.hosts = hosts
         self.routes = routes
         self.tls = tls
+        self.enabled = true
     }
 
-    private enum CodingKeys: String, CodingKey { case id, hosts, routes, tls }
+    private enum CodingKeys: String, CodingKey { case id, hosts, routes, tls, enabled }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -168,6 +173,7 @@ public struct VHost: Codable, Sendable, Identifiable, Equatable {
         hosts = try c.decodeIfPresent([String].self, forKey: .hosts) ?? []
         routes = try c.decodeIfPresent([Route].self, forKey: .routes) ?? []
         tls = try c.decodeIfPresent(VHostTLS.self, forKey: .tls)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -176,7 +182,12 @@ public struct VHost: Codable, Sendable, Identifiable, Equatable {
         try c.encode(hosts, forKey: .hosts)
         try c.encode(routes, forKey: .routes)
         try c.encodeIfPresent(tls, forKey: .tls)
+        // Omit the default to keep existing persisted JSON stable.
+        if !enabled { try c.encode(false, forKey: .enabled) }
     }
+
+    /// False only when explicitly disabled; omitted/legacy values are enabled.
+    public var isEnabled: Bool { enabled }
 }
 
 public struct Route: Codable, Sendable, Identifiable, Equatable {
@@ -228,16 +239,20 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
     public var lbRetries: ProxyLBRetries?
     /// Route-level terminal flag. Nil/false = default (route not terminal).
     public var terminal: Bool?
+    /// Issue #24: omit this route from the rendered configuration while keeping
+    /// it editable. Defaults to true for backward compatibility.
+    public var enabled: Bool
 
     public init(id: UUID = UUID(), pathPrefix: String = "/*", upstreams: [Upstream] = []) {
         self.id = id
         self.pathPrefix = pathPrefix
         self.upstreams = upstreams
+        self.enabled = true
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, pathPrefix, upstreams, rewrite, headers, loadBalancingPolicy, healthCheck, ipFilter, compression, auth, waf, k8sBackend,
-             flushInterval, streamTimeoutSeconds, proxyTransport, proxyHeaders, proxyMethod, trustedProxies, lbRetries, terminal
+             flushInterval, streamTimeoutSeconds, proxyTransport, proxyHeaders, proxyMethod, trustedProxies, lbRetries, terminal, enabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -262,6 +277,7 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         trustedProxies = try c.decodeIfPresent([String].self, forKey: .trustedProxies)
         lbRetries = try c.decodeIfPresent(ProxyLBRetries.self, forKey: .lbRetries)
         terminal = try c.decodeIfPresent(Bool.self, forKey: .terminal)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -286,6 +302,47 @@ public struct Route: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(trustedProxies, forKey: .trustedProxies)
         try c.encodeIfPresent(lbRetries, forKey: .lbRetries)
         try c.encodeIfPresent(terminal, forKey: .terminal)
+        // Omit the default to keep existing persisted JSON stable.
+        if !enabled { try c.encode(false, forKey: .enabled) }
+    }
+
+    public var isEnabled: Bool { enabled }
+
+    /// Move one route to an explicit final index. Source and destination are
+    /// indexes in the original array; invalid or no-op moves return the
+    /// original order unchanged.
+    public static func movedRoute(from source: Int, to destination: Int, in routes: [Route]) -> [Route] {
+        guard routes.indices.contains(source), routes.indices.contains(destination), source != destination else {
+            return routes
+        }
+        var result = routes
+        let route = result.remove(at: source)
+        result.insert(route, at: destination)
+        return result
+    }
+
+    /// A stable, most-specific-first rank for newly added routes. Existing
+    /// route arrays are never silently sorted: users can explicitly reorder
+    /// them in the listener editor.
+    public static func precedenceRank(for route: Route) -> Int {
+        let prefix = route.pathPrefix.trimmingCharacters(in: .whitespaces)
+        let wildcardCount = prefix.split(separator: "*").count - 1
+        let literalLength = prefix.filter { $0 != "*" }.count
+        // More literal path characters first; fewer wildcards first. The
+        // original index is the stable tie-breaker in insertionOrdering.
+        return literalLength * 100 - wildcardCount
+    }
+
+    /// Insert using most-specific-first precedence. Equal ranks retain the
+    /// existing order, making insertion deterministic.
+    public func insertingByPrecedence(_ route: Route, into routes: [Route]) -> [Route] {
+        let rank = Self.precedenceRank(for: route)
+        let index = routes.firstIndex {
+            Self.precedenceRank(for: $0) < rank
+        } ?? routes.count
+        var result = routes
+        result.insert(route, at: index)
+        return result
     }
 }
 
