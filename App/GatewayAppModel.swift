@@ -1063,6 +1063,13 @@ final class GatewayAppModel {
         Task { await applyConfig() }
     }
 
+    /// Issue #26: persist and apply the dedicated Prometheus listener settings.
+    /// The UI drafts changes locally and calls this only when requested.
+    func updatePrometheus(_ prometheus: PrometheusConfig) {
+        config.prometheus = prometheus
+        Task { await applyConfig() }
+    }
+
     func updateDNSProvider(_ provider: DNSProviderConfig) {
         config.dnsProvider = provider
         Task { await applyConfig() }

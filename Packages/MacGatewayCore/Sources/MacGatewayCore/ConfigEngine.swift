@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Renders GatewayConfig → Caddy JSON and provides dry-run validation
 /// (SPEC CF-1: validate before apply).
@@ -390,6 +391,16 @@ public struct ConfigEngine: Sendable {
         }
 
         var apps: [String: Any] = ["http": ["servers": servers]]
+        if let prometheus = config.prometheus, prometheus.enabled {
+            try Self.validatePrometheusConfig(prometheus, config: config, adminPort: adminPort)
+            var collection: [String: Any] = [:]
+            if prometheus.perHost { collection["per_host"] = true }
+            var withMetricsServer = servers
+            withMetricsServer["prometheus"] = try Self.renderPrometheusServer(prometheus)
+            // Caddy 2.11 warns that per-server metrics is deprecated; collection
+            // belongs at the root HTTP app and applies to all serving listeners.
+            apps["http"] = ["servers": withMetricsServer, "metrics": collection]
+        }
         var tlsApp: [String: Any] = [:]
         if !automationPolicies.isEmpty {
             tlsApp["automation"] = ["policies": automationPolicies]
@@ -468,6 +479,105 @@ public struct ConfigEngine: Sendable {
         var s = server
         s["logs"] = ["default_logger_name": "access"]
         return s
+    }
+
+    /// Issue #26: render a dedicated plain-HTTP Prometheus listener. The first
+    /// route matches the configured path AND allowed remote IP ranges; every
+    /// other request receives 403. This keeps the admin API loopback-only.
+    static func renderPrometheusServer(_ config: PrometheusConfig) throws -> [String: Any] {
+        let listenAddress = Self.prometheusListenAddress(config.bindAddress, port: config.port)
+        let matcher: [String: Any] = [
+            "path": [config.path],
+            "remote_ip": ["ranges": config.allowedCIDRs],
+        ]
+        return [
+            "listen": [listenAddress],
+            "routes": [
+                [
+                    "match": [matcher],
+                    "handle": [["handler": "metrics"]],
+                    "terminal": true,
+                ],
+                [
+                    "handle": [[
+                        "handler": "static_response",
+                        "status_code": 403,
+                        "body": "forbidden",
+                    ]],
+                    "terminal": true,
+                ],
+            ],
+        ]
+    }
+
+    static func prometheusListenAddress(_ bindAddress: String, port: Int) -> String {
+        let address = bindAddress.trimmingCharacters(in: .whitespaces)
+        if address.contains(":") && !address.hasPrefix("[") {
+            return "[\(address)]:\(port)"
+        }
+        return "\(address):\(port)"
+    }
+
+    static func validatePrometheusConfig(_ config: PrometheusConfig,
+                                         config gateway: GatewayConfig,
+                                         adminPort: Int) throws {
+        guard (1...65535).contains(config.port) else {
+            throw ConfigError.invalidListenerPort(config.port)
+        }
+        guard config.port != adminPort else {
+            throw ConfigError.metricsPortConflict(config.port)
+        }
+        let address = config.bindAddress.trimmingCharacters(in: .whitespaces)
+        guard !address.isEmpty, !address.contains("/") else {
+            throw ConfigError.invalidMetricsBindAddress(address)
+        }
+        var addressForValidation = address
+        if address.hasPrefix("[") && address.hasSuffix("]") {
+            addressForValidation = String(address.dropFirst().dropLast())
+        }
+        var hints = addrinfo()
+        var result: UnsafeMutablePointer<addrinfo>?
+        let status = addressForValidation.withCString { pointer in
+            getaddrinfo(pointer, nil, &hints, &result)
+        }
+        defer { if result != nil { freeaddrinfo(result) } }
+        guard status == 0, result != nil else {
+            throw ConfigError.invalidMetricsBindAddress(address)
+        }
+        guard config.path.hasPrefix("/"), !config.path.contains("?"), !config.path.contains("#"),
+              !config.path.contains(" ") else {
+            throw ConfigError.invalidMetricsPath(config.path)
+        }
+        let cidrs = config.allowedCIDRs.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !cidrs.isEmpty else { throw ConfigError.emptyMetricsCIDRs }
+        for cidr in cidrs where !Self.isValidIPCIDR(cidr) {
+            throw ConfigError.invalidCIDR(cidr)
+        }
+        let usedPorts = gateway.listeners.map(\.port)
+        guard !usedPorts.contains(config.port) else {
+            throw ConfigError.metricsPortConflict(config.port)
+        }
+    }
+
+    private static func isValidIPCIDR(_ cidr: String) -> Bool {
+        let parts = cidr.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2, let prefix = Int(parts[1]) else { return false }
+        let address = String(parts[0])
+        if address.contains(":") {
+            return (0...128).contains(prefix) && isValidIPv6Address(address)
+        }
+        return (0...32).contains(prefix) && Self.isValidCIDR(cidr)
+    }
+
+    private static func isValidIPv6Address(_ address: String) -> Bool {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET6
+        var result: UnsafeMutablePointer<addrinfo>?
+        let status = address.withCString { pointer in
+            getaddrinfo(pointer, nil, &hints, &result)
+        }
+        defer { if result != nil { freeaddrinfo(result) } }
+        return status == 0 && result != nil
     }
 
     /// Issue #22: every host configured as a vhost across all SERVING (non-
@@ -1142,6 +1252,10 @@ public enum ConfigError: Error, LocalizedError, Equatable {
     case emptyUpstreams(vhostID: UUID, routeID: UUID)
     case noRoutes(listenerPort: Int)
     case invalidCIDR(String)
+    case emptyMetricsCIDRs
+    case invalidMetricsBindAddress(String)
+    case invalidMetricsPath(String)
+    case metricsPortConflict(Int)
     /// Listener redirect status code outside 300–399.
     case invalidRedirectStatus(Int)
     // M3 TLS
@@ -1173,6 +1287,14 @@ public enum ConfigError: Error, LocalizedError, Equatable {
             return "Redirect status code \(code) is not a 3xx code. Use 301 (permanent) or 302 (temporary)."
         case .invalidCIDR(let cidr):
             return "Invalid CIDR in IP filter: \(cidr)."
+        case .emptyMetricsCIDRs:
+            return "Prometheus metrics requires at least one allowed client CIDR."
+        case .invalidMetricsBindAddress(let address):
+            return "Invalid Prometheus metrics bind address: \(address)."
+        case .invalidMetricsPath(let path):
+            return "Invalid Prometheus metrics path: \(path). Use an absolute path beginning with /."
+        case .metricsPortConflict(let port):
+            return "Prometheus metrics port \(port) conflicts with the admin API or another listener."
         case .acmeNotConfigured:
             return "This listener uses automatic HTTPS but ACME is not configured. Set up Let's Encrypt in TLS settings first."
         case .acmeEmailMissing:
