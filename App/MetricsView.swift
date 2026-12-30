@@ -23,6 +23,7 @@ struct MetricsView: View {
                     .foregroundStyle(.secondary)
 
                 headerBar
+                PrometheusSettingsView(model: model)
                 globalStatusCard
                 timelineCard
                 perRouteCard

@@ -13,18 +13,22 @@ public struct GatewayConfig: Codable, Sendable, Equatable {
     public var ddns: DDNSConfig?
     /// M4: authentication settings (SPEC §4.4). Nil = no auth (M1-M3 behavior).
     public var auth: AuthSettings?
+    /// Issue #26: optional Prometheus endpoint. Nil/disabled means no dedicated
+    /// metrics listener and no change to existing persisted configurations.
+    public var prometheus: PrometheusConfig?
 
     public init(listeners: [Listener] = [], acme: ACMEConfig? = nil,
                 dnsProvider: DNSProviderConfig? = nil, auth: AuthSettings? = nil,
-                ddns: DDNSConfig? = nil) {
+                ddns: DDNSConfig? = nil, prometheus: PrometheusConfig? = nil) {
         self.listeners = listeners
         self.acme = acme
         self.dnsProvider = dnsProvider
         self.auth = auth
         self.ddns = ddns
+        self.prometheus = prometheus
     }
 
-    private enum CodingKeys: String, CodingKey { case listeners, acme, dnsProvider, auth, ddns }
+    private enum CodingKeys: String, CodingKey { case listeners, acme, dnsProvider, auth, ddns, prometheus }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -33,6 +37,7 @@ public struct GatewayConfig: Codable, Sendable, Equatable {
         dnsProvider = try c.decodeIfPresent(DNSProviderConfig.self, forKey: .dnsProvider)
         auth = try c.decodeIfPresent(AuthSettings.self, forKey: .auth)
         ddns = try c.decodeIfPresent(DDNSConfig.self, forKey: .ddns)
+        prometheus = try c.decodeIfPresent(PrometheusConfig.self, forKey: .prometheus)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -42,6 +47,7 @@ public struct GatewayConfig: Codable, Sendable, Equatable {
         try c.encodeIfPresent(dnsProvider, forKey: .dnsProvider)
         try c.encodeIfPresent(auth, forKey: .auth)
         try c.encodeIfPresent(ddns, forKey: .ddns)
+        try c.encodeIfPresent(prometheus, forKey: .prometheus)
     }
 
     /// Default model for one-click enablement (OC-1): one plain-HTTP listener
@@ -616,6 +622,58 @@ public struct HealthCheckConfig: Codable, Sendable, Equatable {
     }
 
     public var isEmpty: Bool { !activeEnabled && !passiveEnabled }
+}
+
+/// Issue #26: dedicated Prometheus scrape endpoint. All fields are persisted
+/// so the UI can edit them without changing existing configs until enabled.
+/// The safe default is loopback-only on an unused high port with a non-empty
+/// loopback allowlist; no listener is rendered unless `enabled` is true.
+public struct PrometheusConfig: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var bindAddress: String
+    public var port: Int
+    public var path: String
+    public var allowedCIDRs: [String]
+    public var perHost: Bool
+
+    public init(enabled: Bool = false,
+                bindAddress: String = "127.0.0.1",
+                port: Int = 19091,
+                path: String = "/metrics",
+                allowedCIDRs: [String] = ["127.0.0.0/8", "::1/128"],
+                perHost: Bool = false) {
+        self.enabled = enabled
+        self.bindAddress = bindAddress
+        self.port = port
+        self.path = path
+        self.allowedCIDRs = allowedCIDRs
+        self.perHost = perHost
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, bindAddress, port, path, allowedCIDRs, perHost
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        bindAddress = try c.decodeIfPresent(String.self, forKey: .bindAddress) ?? "127.0.0.1"
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 19091
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? "/metrics"
+        allowedCIDRs = try c.decodeIfPresent([String].self, forKey: .allowedCIDRs)
+            ?? ["127.0.0.0/8", "::1/128"]
+        perHost = try c.decodeIfPresent(Bool.self, forKey: .perHost) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(bindAddress, forKey: .bindAddress)
+        try c.encode(port, forKey: .port)
+        try c.encode(path, forKey: .path)
+        try c.encode(allowedCIDRs, forKey: .allowedCIDRs)
+        try c.encode(perHost, forKey: .perHost)
+    }
 }
 
 /// Client-IP access control for a route (VH-7). Caddy match shape:
